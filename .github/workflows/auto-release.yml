@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - 'Rezka2TapeOp.user.js'
+      - 'HDrezka-Extended.user.js'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FILE="Rezka2TapeOp.user.js"
+          FILE="HDrezka-Extended.user.js"
           VERSION=$(grep -m1 -E '^//[[:space:]]*@version[[:space:]]+' "$FILE" | sed -E 's/^\/\/[[:space:]]*@version[[:space:]]+//' | tr -d '\r' | xargs)
 
           if [ -z "$VERSION" ]; then
@@ -39,6 +39,6 @@ jobs:
           fi
 
           gh release create "$TAG" "$FILE" \
-            --title "Rezka2TapeOp $TAG" \
+            --title "HDrezka Extended $TAG" \
             --generate-notes \
             --latest
