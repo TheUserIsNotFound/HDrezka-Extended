@@ -2,7 +2,7 @@
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
 // @version      5.0.0
-// @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер TapeOp, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/, фильтр просмотренного и гибкая настройка интерфейса
+// @description  HDrezka Extended — дополнение для HDrezka Improvement
 // @author       TheUserIsNotFound
 // @homepageURL  https://github.com/TheUserIsNotFound/HDrezka-Extended
 // @supportURL   https://github.com/TheUserIsNotFound/HDrezka-Extended/issues
