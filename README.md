@@ -1,16 +1,16 @@
 <div align="center">
 
-# Rezka2TapeOp
+# HDrezka Extended
 
 Расширение для **HDrezka** поверх **HDrezka Improvement**: встроенный плеер **TapeOp** с синхронизацией прогресса, рейтинги **IMDb / Rotten Tomatoes**, умное управление списком **«Досмотреть»** и глубокая настройка интерфейса.
 
-[![Версия](https://img.shields.io/github/v/release/TheUserIsNotFound/Rezka2TapeOp?style=flat-square&label=Версия&labelColor=1f2328&color=2ea043)](https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases/latest)
-[![Установок](https://img.shields.io/github/downloads/TheUserIsNotFound/Rezka2TapeOp/total?style=flat-square&label=Установок&labelColor=1f2328&color=3b82f6)](https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases)
-[![Issues](https://img.shields.io/github/issues/TheUserIsNotFound/Rezka2TapeOp?style=flat-square&label=Issues&labelColor=1f2328&color=6e7681)](https://github.com/TheUserIsNotFound/Rezka2TapeOp/issues)
+[![Версия](https://img.shields.io/github/v/release/TheUserIsNotFound/HDrezka-Extended?style=flat-square&label=Версия&labelColor=1f2328&color=2ea043)](https://github.com/TheUserIsNotFound/HDrezka-Extended/releases/latest)
+[![Установок](https://img.shields.io/github/downloads/TheUserIsNotFound/HDrezka-Extended/total?style=flat-square&label=Установок&labelColor=1f2328&color=3b82f6)](https://github.com/TheUserIsNotFound/HDrezka-Extended/releases)
+[![Issues](https://img.shields.io/github/issues/TheUserIsNotFound/HDrezka-Extended?style=flat-square&label=Issues&labelColor=1f2328&color=6e7681)](https://github.com/TheUserIsNotFound/HDrezka-Extended/issues)
 
 <br>
 
-[HDrezka Improvement](#что-даёт-hdrezka-improvement) · [Функции Rezka2TapeOp](#что-добавляет-rezka2tapeop) · [Установка](#установка) · [Использование](#использование) · [Обновление](#обновление) · [FAQ](#решение-проблем)
+[HDrezka Improvement](#что-даёт-hdrezka-improvement) · [Функции HDrezka Extended](#что-добавляет-hdrezka-extended) · [Установка](#установка) · [Использование](#использование) · [Обновление](#обновление) · [FAQ](#решение-проблем)
 
 </div>
 
@@ -18,7 +18,7 @@
 
 ## Зачем нужны оба скрипта
 
-**HDrezka Improvement** формирует чистую базу: обновляет дизайн сайта, настраивает ширину сетки, улучшает штатный плеер и добавляет внешние субтитры. **Rezka2TapeOp** органично встраивается поверх него — добавляет альтернативный плеер **TapeOp**, расширяет работу с рейтингами, статусами и каталогом, а все свои настройки аккуратно помещает прямо внутрь меню *HDrezka Improvement*.
+**HDrezka Improvement** формирует чистую базу: обновляет дизайн сайта, настраивает ширину сетки, улучшает штатный плеер и добавляет внешние субтитры. **HDrezka Extended** органично встраивается поверх него — добавляет альтернативный плеер **TapeOp**, расширяет работу с рейтингами, статусами и каталогом, а все свои настройки аккуратно помещает прямо внутрь меню *HDrezka Improvement*.
 
 ---
 
@@ -37,7 +37,7 @@
 
 ---
 
-## Что добавляет Rezka2TapeOp
+## Что добавляет HDrezka Extended
 
 Все модули работают независимо — их можно включать и отключать на лету без перезагрузки страницы через единое меню **«Свои функции»**.
 
@@ -78,7 +78,7 @@
 ## Установка
 
 > [!IMPORTANT]
-> **Порядок установки важен:** сначала установите базовый скрипт **HDrezka Improvement**, и только после этого — **Rezka2TapeOp**.
+> **Порядок установки важен:** сначала установите базовый скрипт **HDrezka Improvement**, и только после этого — **HDrezka Extended**.
 
 ### 1. Установите менеджер юзерскриптов
 
@@ -104,17 +104,17 @@
 1. Откройте страницу скрипта: **[HDrezka Improvement (Greasy Fork)](https://greasyfork.org/ru/scripts/425494-hdrezka-improvement)**.
 2. Нажмите **«Установить этот скрипт»** и подтвердите установку в Tampermonkey.
 
-### 3. Установите Rezka2TapeOp
+### 3. Установите HDrezka Extended
 
 Нажмите на кнопку ниже — Tampermonkey автоматически перехватит ссылку и откроет окно установки:
 
 <p>
-  <a href="https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases/latest/download/Rezka2TapeOp.user.js">
-    <img src="https://img.shields.io/badge/Установить_Rezka2TapeOp-2ea043?style=for-the-badge&logo=tampermonkey&logoColor=white" alt="Установить Rezka2TapeOp">
+  <a href="https://github.com/TheUserIsNotFound/HDrezka-Extended/releases/latest/download/HDrezka-Extended.user.js">
+    <img src="https://img.shields.io/badge/Установить_HDrezka_Extended-2ea043?style=for-the-badge&logo=tampermonkey&logoColor=white" alt="Установить HDrezka Extended">
   </a>
 </p>
 
-<sub>История версий и ручное скачивание доступны на странице <a href="https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases">Releases</a>.</sub>
+<sub>История версий и ручное скачивание доступны на странице <a href="https://github.com/TheUserIsNotFound/HDrezka-Extended/releases">Releases</a>.</sub>
 
 ---
 
@@ -123,10 +123,10 @@
 1. Откройте **HDrezka** (или ваше рабочее зеркало).
 2. Нажмите на иконку **Tampermonkey** в браузере и убедитесь, что **оба скрипта включены**:
    - `HDrezka Improvement`
-   - `Rezka2TapeOp`
+   - `HDrezka Extended`
 3. **Настройка интерфейса:** откройте меню **HDrezka Improvement** в шапке сайта.
    - В верхних разделах (*Интерфейс*, *Плеер*, *Субтитры*, *Фильтр по стране*) настройте базовые параметры ширины, темы и субтитров.
-   - В самом низу меню раскройте раздел **«Свои функции»** — здесь сгруппированы все переключатели **Rezka2TapeOp** (изменения применяются сразу).
+   - В самом низу меню раскройте раздел **«Свои функции»** — здесь сгруппированы все переключатели **HDrezka Extended** (изменения применяются сразу).
 4. **Просмотр видео:** на странице фильма или сериала пункт **TapeOp** появится первым в списке озвучек. Клик по любой другой озвучке мгновенно переключит вас на штатный плеер Rezka.
 5. **Управление историей:** используйте кнопку **«История просмотра»** рядом с закладками, если хотите посмотреть фильм без записи в `/continue/`, или кнопку **«Посмотреть позже»** для ручного управления статусом.
 
@@ -165,8 +165,8 @@
 <details>
 <summary>Ошибка в работе или конфликт после обновления</summary>
 
-1. Обновите оба скрипта (**HDrezka Improvement** и **Rezka2TapeOp**) до последних версий.
+1. Обновите оба скрипта (**HDrezka Improvement** и **HDrezka Extended**) до последних версий.
 2. Откройте консоль разработчика (`F12` ➔ вкладка **Console**) и посмотрите текст ошибки.
-3. Создайте обращение в разделе [Issues](https://github.com/TheUserIsNotFound/Rezka2TapeOp/issues), указав браузер, версию скрипта и скриншот проблемы.
+3. Создайте обращение в разделе [Issues](https://github.com/TheUserIsNotFound/HDrezka-Extended/issues), указав браузер, версию скрипта и скриншот проблемы.
 
 </details>
