@@ -1,16 +1,20 @@
 // ==UserScript==
-// @name         Rezka2TapeOp
-// @namespace    https://github.com/TheUserIsNotFound/Rezka2TapeOp
-// @version      4.9.1
-// @description  Дополнение для HDrezka Improvement: встроенный плеер TapeOp, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и настройка интерфейса
+// @name         HDrezka Extended
+// @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
+// @version      5.0.0
+// @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер TapeOp, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/, фильтр просмотренного и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
-// @homepageURL  https://github.com/TheUserIsNotFound/Rezka2TapeOp
-// @supportURL   https://github.com/TheUserIsNotFound/Rezka2TapeOp/issues
-// @updateURL    https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases/latest/download/Rezka2TapeOp.user.js
-// @downloadURL  https://github.com/TheUserIsNotFound/Rezka2TapeOp/releases/latest/download/Rezka2TapeOp.user.js
-// @match        *://*/*
+// @homepageURL  https://github.com/TheUserIsNotFound/HDrezka-Extended
+// @supportURL   https://github.com/TheUserIsNotFound/HDrezka-Extended/issues
+// @updateURL    https://github.com/TheUserIsNotFound/HDrezka-Extended/releases/latest/download/HDrezka-Extended.user.js
+// @downloadURL  https://github.com/TheUserIsNotFound/HDrezka-Extended/releases/latest/download/HDrezka-Extended.user.js
+// @include      /^https?:\/\/([^/]*\.)?(?:hd)?rezka[^/]*\//
+// @include      http*://rezkify.com/*
+// @include      http*://rezkery.com/*
 // @exclude      http*://*.home/*
 // @exclude      http*://*.local/*
+// @match        *://tapeop.dev/*
+// @match        *://www.tapeop.dev/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -25,33 +29,27 @@
 (function () {
     'use strict';
 
-    // Мгновенный выход на всех сторонних сайтах (активируемся только на Rezka, TapeOp и доверенных iframe балансеров TapeOp)
     const HOST = location.hostname || '';
     const IS_TAPEOP = /(^|\.)tapeop\.dev$/i.test(HOST);
-    const IS_REZKA = !IS_TAPEOP && (
-        /(^|\.)(?:hd)?rezka/i.test(HOST) ||
-        /(^|\.)(?:rezkify|rezkery)\.com$/i.test(HOST)
-    );
-    if (!IS_REZKA && !IS_TAPEOP) {
-        if (window.self === window.top) return;
-        const balCtx = detectTapeopBalancerContext();
-        if (balCtx) initBalancerBridge(balCtx);
-        return;
-    }
 
-    const STORAGE_KEY = 'hdrezka_custom_addon_settings';
-    const LOCAL_SYNC_OVERRIDE_KEY = 'hdrezka_custom_addon_use_local';
-    const CONTINUE_CACHE_PREFIX = 'hdrezka_continue_cache_v1_';
+    const STORAGE_KEY = 'hdrezka_extended_settings';
+    const LEGACY_STORAGE_KEY = 'hdrezka_custom_addon_settings';
+    const LOCAL_SYNC_OVERRIDE_KEY = 'hdrezka_extended_use_local';
+    const LEGACY_LOCAL_SYNC_KEY = 'hdrezka_custom_addon_use_local';
+    const CONTINUE_CACHE_PREFIX = 'hde_continue_cache_v1_';
     const CONTINUE_CACHE_TTL_MS = 3 * 60 * 1000;
-    const FAVORITES_CACHE_PREFIX = 'hdrezka_favorites_cache_v1_';
+    const FAVORITES_CACHE_PREFIX = 'hde_favorites_cache_v1_';
     const FAVORITES_CACHE_TTL_MS = 10 * 60 * 1000;
-    const IMDB_CACHE_KEY = 'rezka2tapeop-imdb-cache-v1';
+    const IMDB_CACHE_KEY = 'hde_imdb_cache_v1';
+    const LEGACY_IMDB_CACHE_KEY = 'rezka2tapeop-imdb-cache-v1';
     const IMDB_CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
     const IMDB_EMPTY_TTL_MS = 6 * 60 * 60 * 1000;
     const R4_IMDB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-    const TAPEOP_MOVIE_KEY = 'rezka2tapeop-movie-v319';
-    const RT_CACHE_KEY = 'rezka2tapeop-rt-cache-v319';
-    const WD_CACHE_KEY = 'rezka2tapeop-wd-cache-v319';
+    const TAPEOP_MOVIE_KEY = 'hde_tapeop_movie_v1';
+    const RT_CACHE_KEY = 'hde_rt_cache_v1';
+    const LEGACY_RT_CACHE_KEY = 'rezka2tapeop-rt-cache-v319';
+    const WD_CACHE_KEY = 'hde_wd_cache_v1';
+    const LEGACY_WD_CACHE_KEY = 'rezka2tapeop-wd-cache-v319';
     const TAPEOP_PROTOCOL_VERSION = '3.5.1'; // версия протокола с tapeop — не менять
     const NET_TIMEOUT_MS = 12000;
     const WD_TIMEOUT_MS = 6000;
@@ -64,6 +62,19 @@
     // =========================================================================
     const gmGet = (k, fb) => { try { return typeof GM_getValue === 'function' ? GM_getValue(k, fb) : fb; } catch { return fb; } };
     const gmSet = (k, v) => { try { if (typeof GM_setValue === 'function') GM_setValue(k, v); } catch {} };
+
+    function gmGetWithMigration(newKey, legacyKey, fallback) {
+        const cur = gmGet(newKey, null);
+        if (cur !== null && cur !== undefined) return cur;
+        if (legacyKey) {
+            const old = gmGet(legacyKey, null);
+            if (old !== null && old !== undefined) {
+                gmSet(newKey, old);
+                return old;
+            }
+        }
+        return fallback;
+    }
 
     function utf8ToBase64(str) {
         try {
@@ -120,7 +131,7 @@
         } catch { return false; }
     }
 
-    // Градиент оценки в цветах тумблера: красный (#e74536) -> янтарный (#efba29) -> изумрудно-зелёный (#20cf6c)
+    // Градиент оценки: красный (#e74536) -> янтарный (#efba29) -> изумрудно-зелёный (#20cf6c)
     function getScoreColor(val, maxVal) {
         const n = parseFloat(String(val ?? '').replace(',', '.'));
         if (isNaN(n) || n < 0) return '';
@@ -152,7 +163,7 @@
     }
 
     // =========================================================================
-    // 0. НАСТРОЙКИ (GM_getValue + МИГРАЦИЯ ИЗ localStorage) И СОСТОЯНИЕ REZKA
+    // 0. НАСТРОЙКИ (GM_getValue + АВТОМИГРАЦИЯ) И СОСТОЯНИЕ REZKA
     // =========================================================================
     const defaultSettings = {
         syncSettingsAcrossMirrors: true,
@@ -187,21 +198,24 @@
 
     function readLocalSettings() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
             return raw ? normalizeSavedSettings(JSON.parse(raw)) : null;
         } catch { return null; }
     }
 
     function loadSettings() {
         let useLocalOnly = false;
-        try { useLocalOnly = localStorage.getItem(LOCAL_SYNC_OVERRIDE_KEY) === '1'; } catch {}
+        try {
+            useLocalOnly = localStorage.getItem(LOCAL_SYNC_OVERRIDE_KEY) === '1' ||
+                localStorage.getItem(LEGACY_LOCAL_SYNC_KEY) === '1';
+        } catch {}
 
         if (useLocalOnly) {
-            const local = readLocalSettings() || normalizeSavedSettings(gmGet(STORAGE_KEY, null));
+            const local = readLocalSettings() || normalizeSavedSettings(gmGetWithMigration(STORAGE_KEY, LEGACY_STORAGE_KEY, null));
             return { ...defaultSettings, ...(local || {}), syncSettingsAcrossMirrors: false };
         }
 
-        let saved = normalizeSavedSettings(gmGet(STORAGE_KEY, null));
+        let saved = normalizeSavedSettings(gmGetWithMigration(STORAGE_KEY, LEGACY_STORAGE_KEY, null));
         if (!saved) {
             const legacy = readLocalSettings();
             if (legacy) {
@@ -215,7 +229,10 @@
     function saveSettings(s) {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch {}
         if (s.syncSettingsAcrossMirrors) {
-            try { localStorage.removeItem(LOCAL_SYNC_OVERRIDE_KEY); } catch {}
+            try {
+                localStorage.removeItem(LOCAL_SYNC_OVERRIDE_KEY);
+                localStorage.removeItem(LEGACY_LOCAL_SYNC_KEY);
+            } catch {}
             gmSet(STORAGE_KEY, s);
         } else {
             try { localStorage.setItem(LOCAL_SYNC_OVERRIDE_KEY, '1'); } catch {}
@@ -230,7 +247,9 @@
     let headerResizeObserver = null;
     let cachedBaseMovie = null;
     let sharedMetadataPromise = null;
+    let russiaLabelCleaned = false;
     const checkedBannerNodes = new WeakSet();
+    const watchedContainerSigMap = new WeakMap();
 
     const continueRuntime = { map: null, userId: null, fetching: null, initialized: false };
     const favoritesRuntime = { map: null, userId: null, fetching: null, initialized: false };
@@ -278,25 +297,25 @@
     }
 
     const ROOT_CLASS_MAP = [
-        ['groupCustomMenu', 'custom-group-menu'],
-        ['fixedHeader', 'custom-fixed-header'],
-        ['logoLeft', 'custom-logo-left'],
-        ['popularLinks', 'custom-popular-links'],
-        ['hideSocialBar', 'custom-hide-social-bar'],
-        ['hideActiveTranslator', 'custom-hide-active-translator'],
-        ['highlightActiveFavs', 'custom-fav-highlight'],
-        ['rtRatingsEnabled', 'custom-rt-enabled'],
-        ['restyleCardRatings', 'custom-restyle-ratings'],
-        ['continueImdbColumn', 'custom-continue-imdb'],
-        ['continueSortEnabled', 'custom-continue-sort'],
-        ['restyleFranchiseRatings', 'custom-restyle-franchise-ratings'],
-        ['watchLaterEnabled', 'custom-watch-later'],
-        ['watchHistoryBtnEnabled', 'custom-watch-history'],
-        ['copyTitleLink', 'custom-copy-title-link'],
-        ['copyOrigTitle', 'custom-copy-orig-title'],
-        ['hideHotSeries', 'custom-hide-hot-series'],
-        ['stretchContentGrid', 'custom-stretch-content-grid'],
-        ['expandNewestSlider', 'custom-expand-newest-slider']
+        ['groupCustomMenu', 'hde-group-menu'],
+        ['fixedHeader', 'hde-fixed-header'],
+        ['logoLeft', 'hde-logo-left'],
+        ['popularLinks', 'hde-popular-links'],
+        ['hideSocialBar', 'hde-hide-social-bar'],
+        ['hideActiveTranslator', 'hde-hide-active-translator'],
+        ['highlightActiveFavs', 'hde-fav-highlight'],
+        ['rtRatingsEnabled', 'hde-rt-enabled'],
+        ['restyleCardRatings', 'hde-restyle-ratings'],
+        ['continueImdbColumn', 'hde-continue-imdb'],
+        ['continueSortEnabled', 'hde-continue-sort'],
+        ['restyleFranchiseRatings', 'hde-restyle-franchise-ratings'],
+        ['watchLaterEnabled', 'hde-watch-later'],
+        ['watchHistoryBtnEnabled', 'hde-watch-history'],
+        ['copyTitleLink', 'hde-copy-title-link'],
+        ['copyOrigTitle', 'hde-copy-orig-title'],
+        ['hideHotSeries', 'hde-hide-hot-series'],
+        ['stretchContentGrid', 'hde-stretch-content-grid'],
+        ['expandNewestSlider', 'hde-expand-newest-slider']
     ];
 
     function getEffectiveWatchedCatalogMode() {
@@ -310,13 +329,13 @@
         if (!root) return;
         const mode = getEffectiveWatchedCatalogMode();
         const allow = !isContinuePage() && !isFavoritesPage();
-        root.classList.toggle('custom-watched-dim', allow && mode === 'dim');
-        root.classList.toggle('custom-watched-hide', allow && mode === 'hide');
+        root.classList.toggle('hde-watched-dim', allow && mode === 'dim');
+        root.classList.toggle('hde-watched-hide', allow && mode === 'hide');
     }
 
     function syncWatchHistoryRootAttr() {
         if (document.documentElement) {
-            document.documentElement.dataset.r2tHistoryRecord = settings.watchHistoryRecording ? '1' : '0';
+            document.documentElement.dataset.hdeHistoryRecord = settings.watchHistoryRecording ? '1' : '0';
         }
     }
 
@@ -327,24 +346,30 @@
         syncWatchHistoryRootAttr();
 
         const code = `(function(){
-            if(window.__r2tHistoryHooked)return;
-            window.__r2tHistoryHooked=true;
+            if(window.__hdeHistoryHooked)return;
+            window.__hdeHistoryHooked=true;
             var SAVE_RE=/\\/(?:(?:ua|engine)\\/)?ajax\\/send_save(?:\\.php)?(?:\\/|$|\\?)/i;
             function shouldBlock(u){
                 if(!u||!SAVE_RE.test(String(u)))return false;
                 var r=document.documentElement;
                 if(!r)return false;
-                if(r.getAttribute("data-r2t-manual-save")==="1")return false;
-                return r.getAttribute("data-r2t-history-record")==="0";
+                if(r.getAttribute("data-hde-manual-save")==="1")return false;
+                return r.getAttribute("data-hde-history-record")==="0";
             }
             var origOpen=XMLHttpRequest.prototype.open;
             var origSend=XMLHttpRequest.prototype.send;
+            var origAbort=XMLHttpRequest.prototype.abort;
             XMLHttpRequest.prototype.open=function(m,u){
-                this._r2tReqUrl=typeof u==="string"?u:String(u||"");
+                this._hdeReqUrl=typeof u==="string"?u:String(u||"");
+                this._hdeAborted=false;
                 return origOpen.apply(this,arguments);
             };
+            XMLHttpRequest.prototype.abort=function(){
+                this._hdeAborted=true;
+                return origAbort.apply(this,arguments);
+            };
             XMLHttpRequest.prototype.send=function(){
-                if(shouldBlock(this._r2tReqUrl)){
+                if(shouldBlock(this._hdeReqUrl)){
                     var xhr=this,fakeTxt='{"success":true}';
                     try{
                         Object.defineProperty(xhr,"readyState",{configurable:true,get:function(){return 4;}});
@@ -356,6 +381,7 @@
                         xhr.getAllResponseHeaders=function(){return "content-type: application/json; charset=utf-8\\r\\n";};
                     }catch(e){}
                     setTimeout(function(){
+                        if(xhr._hdeAborted)return;
                         try{xhr.dispatchEvent(new Event("readystatechange"));}catch(e){}
                         try{xhr.dispatchEvent(new ProgressEvent("load"));}catch(e){}
                         try{xhr.dispatchEvent(new ProgressEvent("loadend"));}catch(e){}
@@ -390,8 +416,8 @@
         if (!root) return;
         const notContinue = !isContinuePage();
         for (const [key, cls] of ROOT_CLASS_MAP) root.classList.toggle(cls, settings[key]);
-        root.classList.toggle('custom-continue-indicators', settings.continueIndicators && notContinue);
-        root.classList.toggle('custom-continue-posters', settings.continuePosterBadges && notContinue);
+        root.classList.toggle('hde-continue-indicators', settings.continueIndicators && notContinue);
+        root.classList.toggle('hde-continue-posters', settings.continuePosterBadges && notContinue);
         syncWatchedCatalogRootClasses();
         syncWatchHistoryRootAttr();
     }
@@ -409,24 +435,24 @@
     }
 
     // =========================================================================
-    // 1. СТИЛИ (АДАПТИРОВАНЫ ПОД HDREZKA IMPROVEMENT 2.1.8)
+    // 1. СТИЛИ (АДАПТИРОВАНЫ ПОД HDREZKA IMPROVEMENT)
     // =========================================================================
     const baseStyle = document.createElement('style');
-    baseStyle.id = 'hdrezka-custom-addon-styles';
+    baseStyle.id = 'hdrezka-extended-styles';
     baseStyle.textContent = `
         /* Баннеры (включая .r4-russia от HDrezka Improvement) */
-        .b-dwnapp, .b-dwnapp.wide, .r4-russia, .custom-hidden-promo-banner { display: none !important; }
+        .b-dwnapp, .b-dwnapp.wide, .r4-russia, .hde-hidden-promo-banner { display: none !important; }
 
         /* Текстовый вид рейтинга IMDb на карточках (совместимо с включением/выключением r4-imdb) */
-        .r2t-hi-rate-row.r2t-wrapped-br { display: block; }
-        html:not(.custom-restyle-ratings) .r2t-imdb-text { display: none !important; }
+        .hde-hi-rate-row.hde-wrapped-br { display: block; }
+        html:not(.hde-restyle-ratings) .hde-imdb-text { display: none !important; }
 
-        html.custom-restyle-ratings .b-content__inline_item-link:has(.r2t-hi-rate-row) > div:not(.r2t-hi-rate-row) {
+        html.hde-restyle-ratings .b-content__inline_item-link:has(.hde-hi-rate-row) > div:not(.hde-hi-rate-row) {
             margin-bottom: 0 !important;
             padding-bottom: 0 !important;
         }
 
-        html.custom-restyle-ratings .r2t-hi-rate-row {
+        html.hde-restyle-ratings .hde-hi-rate-row {
             font-size: 0 !important;
             line-height: 1 !important;
             margin-top: 0 !important;
@@ -439,21 +465,21 @@
         }
 
         /* Уважаем тумблер «Рейтинг IMDb» внутри HDrezka Improvement */
-        html.custom-restyle-ratings body:not(.r4-imdb) .b-content__inline_item-link > .rating.r2t-hi-rate-row {
+        html.hde-restyle-ratings body:not(.r4-imdb) .b-content__inline_item-link > .rating.hde-hi-rate-row {
             display: none !important;
         }
 
-        html.custom-restyle-ratings .r2t-hi-rate-row > :not(.r2t-imdb-text) {
+        html.hde-restyle-ratings .hde-hi-rate-row > :not(.hde-imdb-text) {
             display: none !important;
         }
 
-        html.custom-restyle-ratings .r2t-hi-rate-row::before,
-        html.custom-restyle-ratings .r2t-hi-rate-row::after {
+        html.hde-restyle-ratings .hde-hi-rate-row::before,
+        html.hde-restyle-ratings .hde-hi-rate-row::after {
             display: none !important;
             content: none !important;
         }
 
-        html.custom-restyle-ratings .r2t-imdb-text {
+        html.hde-restyle-ratings .hde-imdb-text {
             display: block !important;
             padding: 0 !important;
             margin: 0 !important;
@@ -468,12 +494,12 @@
             white-space: nowrap !important;
         }
 
-        html.custom-restyle-ratings .b-newest_slider .r2t-hi-rate-row { margin-top: 0 !important; }
-        html.custom-restyle-ratings .b-newest_slider .r2t-imdb-text { font-size: 11px !important; }
+        html.hde-restyle-ratings .b-newest_slider .hde-hi-rate-row { margin-top: 0 !important; }
+        html.hde-restyle-ratings .b-newest_slider .hde-imdb-text { font-size: 11px !important; }
 
         /* Столбец рейтинга IMDB и сортировка на странице /continue/ */
-        html:not(.custom-continue-imdb) .r2t-continue-imdb { display: none !important; }
-        html.custom-continue-imdb .b-videosaves__list_item > :is(.th, .td).r2t-continue-imdb {
+        html:not(.hde-continue-imdb) .hde-continue-imdb-col { display: none !important; }
+        html.hde-continue-imdb .b-videosaves__list_item > :is(.th, .td).hde-continue-imdb-col {
             text-align: center !important;
             vertical-align: middle !important;
             white-space: nowrap !important;
@@ -481,13 +507,13 @@
             min-width: 72px !important;
             box-sizing: border-box !important;
         }
-        html.custom-continue-imdb .b-videosaves__list_item > .th.controls {
+        html.hde-continue-imdb .b-videosaves__list_item > .th.controls {
             border-top-right-radius: 0 !important;
         }
-        html.custom-continue-imdb .b-videosaves__list_item > .th.r2t-continue-imdb {
+        html.hde-continue-imdb .b-videosaves__list_item > .th.hde-continue-imdb-col {
             font-weight: bold !important;
         }
-        html.custom-continue-imdb .r2t-continue-imdb-val {
+        html.hde-continue-imdb .hde-continue-imdb-val {
             display: inline-block !important;
             font-family: inherit !important;
             font-size: inherit !important;
@@ -496,23 +522,23 @@
             letter-spacing: normal !important;
             white-space: nowrap !important;
         }
-        html.custom-continue-imdb .r2t-continue-imdb-val.is-muted {
+        html.hde-continue-imdb .hde-continue-imdb-val.is-muted {
             color: #77858c !important;
             opacity: 0.7 !important;
         }
 
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th {
             cursor: pointer !important;
             user-select: none !important;
             transition: color .15s ease, opacity .15s ease !important;
         }
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th:hover {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th:hover {
             color: #4dd0e1 !important;
         }
-        html.custom-continue-sort body:not(.b-theme__template__night) .b-videosaves__list_item > .th.r2t-sortable-th:hover {
+        html.hde-continue-sort body:not(.b-theme__template__night) .b-videosaves__list_item > .th.hde-sortable-th:hover {
             color: #007c91 !important;
         }
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th::after {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th::after {
             content: ' ⇅';
             font-size: 10px;
             opacity: 0.35;
@@ -520,59 +546,59 @@
             display: inline-block;
             vertical-align: middle;
         }
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th:hover::after {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th:hover::after {
             opacity: 0.75;
         }
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th.r2t-sort-asc::after {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th.hde-sort-asc::after {
             content: ' ▲';
             opacity: 1;
             color: #20cf6c;
         }
-        html.custom-continue-sort .b-videosaves__list_item > .th.r2t-sortable-th.r2t-sort-desc::after {
+        html.hde-continue-sort .b-videosaves__list_item > .th.hde-sortable-th.hde-sort-desc::after {
             content: ' ▼';
             opacity: 1;
             color: #20cf6c;
         }
 
         /* Фильтр просмотренного в каталоге (по аналогии с фильтром стран в HDrezka Improvement) */
-        html.custom-watched-dim .b-content__inline_item.r2t-watched-filtered {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered {
             filter: brightness(30%);
             transition: filter .18s ease;
         }
-        html.custom-watched-dim .b-content__inline_item.r2t-watched-filtered:hover {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover {
             filter: brightness(88%);
         }
-        html.custom-watched-dim .b-content__inline_item.r2t-watched-filtered .b-content__inline_item-cover img {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered .b-content__inline_item-cover img {
             filter: grayscale(1) brightness(20%);
             transition: filter .18s ease;
         }
-        html.custom-watched-dim .b-content__inline_item.r2t-watched-filtered:hover .b-content__inline_item-cover img {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover .b-content__inline_item-cover img {
             filter: grayscale(0.15) brightness(92%);
         }
-        html.custom-watched-hide .b-content__inline_item.r2t-watched-filtered {
+        html.hde-watched-hide .b-content__inline_item.hde-watched-filtered {
             display: none !important;
         }
 
         /* Совместная плитка «Скрыто N» (работает и поверх r4-hide-countries-*, и без R4) */
-        html.custom-watched-hide body .r4-hode-countries-couner-item.r2t-counter-active {
+        html.hde-watched-hide body .r4-hode-countries-couner-item.hde-counter-active {
             display: block !important;
             cursor: pointer !important;
         }
-        .r2t-hidden-counter-item {
+        .hde-hidden-counter-item {
             position: relative;
             text-align: center;
             cursor: pointer;
         }
-        .r2t-hidden-counter-item > .b-content__inline_item-cover {
+        .hde-hidden-counter-item > .b-content__inline_item-cover {
             box-sizing: border-box;
             height: 100%;
             background: rgba(255, 255, 255, 0.08);
             border-radius: 4px;
         }
-        body:not(.b-theme__template__night) .r2t-hidden-counter-item > .b-content__inline_item-cover {
+        body:not(.b-theme__template__night) .hde-hidden-counter-item > .b-content__inline_item-cover {
             background: rgba(0, 0, 0, 0.06);
         }
-        .r2t-hidden-counter-item .r4-hode-countries-couner {
+        .hde-hidden-counter-item .r4-hode-countries-couner {
             border: 5px solid red;
             border-radius: 50%;
             position: absolute;
@@ -585,44 +611,44 @@
             aspect-ratio: 1 / 1;
             opacity: 50%;
         }
-        .r2t-hidden-counter-item .r4-hode-countries-couner > div {
+        .hde-hidden-counter-item .r4-hode-countries-couner > div {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
         }
-        body:not(.b-theme__template__night) .r2t-hidden-counter-item .r4-hode-countries-couner > div {
+        body:not(.b-theme__template__night) .hde-hidden-counter-item .r4-hode-countries-couner > div {
             color: black;
         }
-        .r2t-hidden-counter-item .r4-hode-countries-couner > div > span {
+        .hde-hidden-counter-item .r4-hode-countries-couner > div > span {
             display: block;
             font-size: 30px;
             margin: 10px;
         }
 
-        /* Копирование ссылки кликом по заголовку и оригинального названия (без иконки гиперссылки) */
-        .b-post__title h1 a.r2t-title-copy-link {
+        /* Копирование ссылки кликом по заголовку и оригинального названия */
+        .b-post__title h1 a.hde-title-copy-link {
             color: inherit !important;
             text-decoration: none !important;
             cursor: pointer !important;
             display: inline !important;
             border: 0 !important;
         }
-        .b-post__title h1 a.r2t-title-copy-link:hover {
+        .b-post__title h1 a.hde-title-copy-link:hover {
             text-decoration: underline !important;
             text-decoration-thickness: 1px !important;
             text-underline-offset: 4px !important;
         }
-        .b-post__origtitle.r2t-orig-copyable {
+        .b-post__origtitle.hde-orig-copyable {
             cursor: pointer !important;
         }
-        .b-post__origtitle.r2t-orig-copyable:hover {
+        .b-post__origtitle.hde-orig-copyable:hover {
             text-decoration: underline !important;
             text-decoration-style: dotted !important;
             text-underline-offset: 3px !important;
         }
-        .r2t-copy-feedback::after {
-            content: attr(data-r2t-copied);
+        .hde-copy-feedback::after {
+            content: attr(data-hde-copied);
             display: inline-block;
             margin-left: 10px;
             padding: 2px 8px;
@@ -637,13 +663,13 @@
             letter-spacing: normal;
             white-space: nowrap;
         }
-        body.b-theme__template__night .r2t-copy-feedback::after {
+        body.b-theme__template__night .hde-copy-feedback::after {
             background: #143326;
             color: #81c784;
         }
 
-        /* Стилизация рейтинга в списке франшиз (без прямоугольника, шрифт названий, градиент тумблера) */
-        html.custom-restyle-franchise-ratings :is(body, body.r4-style, body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post__partcontent .b-post__partcontent_item .td.rating i {
+        /* Стилизация рейтинга в списке франшиз */
+        html.hde-restyle-franchise-ratings :is(body, body.r4-style, body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post__partcontent .b-post__partcontent_item .td.rating i {
             display: inline-block !important;
             background: transparent !important;
             background-color: transparent !important;
@@ -656,39 +682,39 @@
             height: auto !important;
             font-style: normal !important;
             font-weight: 400 !important;
-            font-family: var(--r2t-fr-font-family, inherit) !important;
-            font-size: var(--r2t-fr-font-size, inherit) !important;
-            line-height: var(--r2t-fr-line-height, inherit) !important;
-            color: var(--r2t-fr-color, inherit) !important;
+            font-family: var(--hde-fr-font-family, inherit) !important;
+            font-size: var(--hde-fr-font-size, inherit) !important;
+            line-height: var(--hde-fr-line-height, inherit) !important;
+            color: var(--hde-fr-color, inherit) !important;
             text-shadow: none !important;
         }
 
-        /* Нижняя плашка постера со статусом и значком (с учётом hover-логики r4-style) */
-        html:not(.custom-continue-posters) .r2t-cat-status-icon { display: none !important; }
+        /* Нижняя плашка постера со статусом и значком */
+        html:not(.hde-continue-posters) .hde-cat-status-icon { display: none !important; }
 
-        html.custom-continue-posters :is(body, body.r4-style) .b-content__inline_item.r2t-status-watched .b-content__inline_item-cover .cat {
+        html.hde-continue-posters :is(body, body.r4-style) .b-content__inline_item.hde-status-watched .b-content__inline_item-cover .cat {
             background: #1f5c35 !important;
             background-color: #1f5c35 !important;
             color: #e8f5e9 !important;
         }
-        html.custom-continue-posters :is(body, body.r4-style) .b-content__inline_item.r2t-status-watching .b-content__inline_item-cover .cat {
+        html.hde-continue-posters :is(body, body.r4-style) .b-content__inline_item.hde-status-watching .b-content__inline_item-cover .cat {
             background: #0e5d6b !important;
             background-color: #0e5d6b !important;
             color: #e0f7fa !important;
         }
-        html.custom-continue-posters :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-content__inline_item.r2t-status-watched .b-content__inline_item-cover .cat {
+        html.hde-continue-posters :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-content__inline_item.hde-status-watched .b-content__inline_item-cover .cat {
             background: #143326 !important;
             background-color: #143326 !important;
             color: #81c784 !important;
         }
-        html.custom-continue-posters :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-content__inline_item.r2t-status-watching .b-content__inline_item-cover .cat {
+        html.hde-continue-posters :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-content__inline_item.hde-status-watching .b-content__inline_item-cover .cat {
             background: #11343e !important;
             background-color: #11343e !important;
             color: #4dd0e1 !important;
         }
 
-        html.custom-continue-posters body:not(.r4-style) .b-content__inline_item:is(.r2t-status-watched, .r2t-status-watching) .b-content__inline_item-cover .cat .entity,
-        html.custom-continue-posters body.r4-style .b-content__inline_item:is(.r2t-status-watched, .r2t-status-watching):not(:hover):not(.active) .b-content__inline_item-cover .cat .entity {
+        html.hde-continue-posters body:not(.r4-style) .b-content__inline_item:is(.hde-status-watched, .hde-status-watching) .b-content__inline_item-cover .cat .entity,
+        html.hde-continue-posters body.r4-style .b-content__inline_item:is(.hde-status-watched, .hde-status-watching):not(:hover):not(.active) .b-content__inline_item-cover .cat .entity {
             color: inherit !important;
             display: inline-flex !important;
             align-items: center !important;
@@ -696,7 +722,7 @@
             vertical-align: middle !important;
         }
 
-        html.custom-continue-posters .r2t-cat-status-icon {
+        html.hde-continue-posters .hde-cat-status-icon {
             display: inline-flex !important;
             align-items: center !important;
             justify-content: center !important;
@@ -704,140 +730,140 @@
             line-height: 0 !important;
             color: inherit !important;
         }
-        html.custom-continue-posters .r2t-cat-status-icon svg {
+        html.hde-continue-posters .hde-cat-status-icon svg {
             display: block !important;
             width: 13px !important;
             height: 13px !important;
         }
-        html.custom-continue-posters .b-newest_slider .r2t-cat-status-icon svg {
+        html.hde-continue-posters .b-newest_slider .hde-cat-status-icon svg {
             width: 11px !important;
             height: 11px !important;
         }
 
         /* Подсветка названий (Просмотрено / Посмотреть позже / Закладки) */
-        html.custom-continue-indicators :is(body, body.r4-style) :is(
-            .b-content__inline_item.r2t-status-watched .b-content__inline_item-link > a,
-            .b-content__inline_item.r2t-status-watched .b-content__inline_item-link > a:visited,
-            .b-post__title.r2t-status-watched h1,
-            .b-post .b-post__partcontent_item.r2t-status-watched .td.title,
-            .b-post .b-post__partcontent_item.r2t-status-watched .td.title a,
-            #search-results .b-search__section_list li.r2t-status-watched .enty,
-            .b-seriesupdate__block_list_item.r2t-status-watched .b-seriesupdate__block_list_link
+        html.hde-continue-indicators :is(body, body.r4-style) :is(
+            .b-content__inline_item.hde-status-watched .b-content__inline_item-link > a,
+            .b-content__inline_item.hde-status-watched .b-content__inline_item-link > a:visited,
+            .b-post__title.hde-status-watched h1,
+            .b-post .b-post__partcontent_item.hde-status-watched .td.title,
+            .b-post .b-post__partcontent_item.hde-status-watched .td.title a,
+            #search-results .b-search__section_list li.hde-status-watched .enty,
+            .b-seriesupdate__block_list_item.hde-status-watched .b-seriesupdate__block_list_link
         ) { color: #2e7d32 !important; }
 
-        html.custom-continue-indicators :is(body, body.r4-style) :is(
-            .b-content__inline_item.r2t-status-watching .b-content__inline_item-link > a,
-            .b-content__inline_item.r2t-status-watching .b-content__inline_item-link > a:visited,
-            .b-post__title.r2t-status-watching h1,
-            .b-post .b-post__partcontent_item.r2t-status-watching .td.title,
-            .b-post .b-post__partcontent_item.r2t-status-watching .td.title a,
-            #search-results .b-search__section_list li.r2t-status-watching .enty,
-            .b-seriesupdate__block_list_item.r2t-status-watching .b-seriesupdate__block_list_link
+        html.hde-continue-indicators :is(body, body.r4-style) :is(
+            .b-content__inline_item.hde-status-watching .b-content__inline_item-link > a,
+            .b-content__inline_item.hde-status-watching .b-content__inline_item-link > a:visited,
+            .b-post__title.hde-status-watching h1,
+            .b-post .b-post__partcontent_item.hde-status-watching .td.title,
+            .b-post .b-post__partcontent_item.hde-status-watching .td.title a,
+            #search-results .b-search__section_list li.hde-status-watching .enty,
+            .b-seriesupdate__block_list_item.hde-status-watching .b-seriesupdate__block_list_link
         ) { color: #007c91 !important; }
 
-        html.custom-continue-indicators :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) :is(
-            .b-content__inline_item.r2t-status-watched .b-content__inline_item-link > a,
-            .b-content__inline_item.r2t-status-watched .b-content__inline_item-link > a:visited,
-            .b-post__title.r2t-status-watched h1,
-            .b-post .b-post__partcontent_item.r2t-status-watched .td.title,
-            .b-post .b-post__partcontent_item.r2t-status-watched .td.title a,
-            #search-results .b-search__section_list li.r2t-status-watched .enty,
-            .b-seriesupdate__block_list_item.r2t-status-watched .b-seriesupdate__block_list_link
+        html.hde-continue-indicators :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) :is(
+            .b-content__inline_item.hde-status-watched .b-content__inline_item-link > a,
+            .b-content__inline_item.hde-status-watched .b-content__inline_item-link > a:visited,
+            .b-post__title.hde-status-watched h1,
+            .b-post .b-post__partcontent_item.hde-status-watched .td.title,
+            .b-post .b-post__partcontent_item.hde-status-watched .td.title a,
+            #search-results .b-search__section_list li.hde-status-watched .enty,
+            .b-seriesupdate__block_list_item.hde-status-watched .b-seriesupdate__block_list_link
         ) { color: #81c784 !important; }
 
-        html.custom-continue-indicators :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) :is(
-            .b-content__inline_item.r2t-status-watching .b-content__inline_item-link > a,
-            .b-content__inline_item.r2t-status-watching .b-content__inline_item-link > a:visited,
-            .b-post__title.r2t-status-watching h1,
-            .b-post .b-post__partcontent_item.r2t-status-watching .td.title,
-            .b-post .b-post__partcontent_item.r2t-status-watching .td.title a,
-            #search-results .b-search__section_list li.r2t-status-watching .enty,
-            .b-seriesupdate__block_list_item.r2t-status-watching .b-seriesupdate__block_list_link
+        html.hde-continue-indicators :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) :is(
+            .b-content__inline_item.hde-status-watching .b-content__inline_item-link > a,
+            .b-content__inline_item.hde-status-watching .b-content__inline_item-link > a:visited,
+            .b-post__title.hde-status-watching h1,
+            .b-post .b-post__partcontent_item.hde-status-watching .td.title,
+            .b-post .b-post__partcontent_item.hde-status-watching .td.title a,
+            #search-results .b-search__section_list li.hde-status-watching .enty,
+            .b-seriesupdate__block_list_item.hde-status-watching .b-seriesupdate__block_list_link
         ) { color: #4dd0e1 !important; }
 
         /* Горячие обновления сериалов */
-        html.custom-hide-hot-series :is(.b-seriesupdate__wrapper, .custom-hot-series-block, .b-content__inline_sidebar:has(.b-seriesupdate__wrapper, .b-seriesupdate__block)) { display: none !important; }
-        html.custom-hide-hot-series :is(.b-content__inline_inner_main, .b-content__inline_inner:has(.b-seriesupdate__wrapper, .custom-hot-series-block)) { padding-right: 0 !important; }
+        html.hde-hide-hot-series :is(.b-seriesupdate__wrapper, .hde-hot-series-block, .b-content__inline_sidebar:has(.b-seriesupdate__wrapper, .b-seriesupdate__block)) { display: none !important; }
+        html.hde-hide-hot-series :is(.b-content__inline_inner_main, .b-content__inline_inner:has(.b-seriesupdate__wrapper, .hde-hot-series-block)) { padding-right: 0 !important; }
 
-        /* Адаптивная сетка контента (совместимо с grid в HDrezka Improvement 2.1.8 и счётчиком скрытых) */
-        html.custom-stretch-content-grid :is(.b-content__inline, .b-content__inline_inner) { width: 100% !important; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
-        html.custom-stretch-content-grid .b-content__inline_inner { padding-left: 0 !important; padding-right: 0 !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar) { display: flex !important; align-items: flex-start !important; gap: 20px !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar)::before,
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar)::after { display: none !important; content: none !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar) > .b-content__inline_items { flex: 1 1 0% !important; width: auto !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) .b-content__inline_sidebar { width: 300px !important; flex: 0 0 300px !important; float: none !important; position: static !important; margin: 0 !important; box-sizing: border-box !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) body.r4-content-size-mobile .b-content__inline_inner:has(.b-content__inline_sidebar) { flex-direction: column !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) body.r4-content-size-mobile .b-content__inline_inner:has(.b-content__inline_sidebar) > .b-content__inline_items { width: 100% !important; flex: none !important; }
-        html.custom-stretch-content-grid:not(.custom-hide-hot-series) body.r4-content-size-mobile .b-content__inline_sidebar { width: 100% !important; flex: none !important; }
-        html.custom-stretch-content-grid .b-content__inline_items {
+        /* Адаптивная сетка контента */
+        html.hde-stretch-content-grid :is(.b-content__inline, .b-content__inline_inner) { width: 100% !important; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
+        html.hde-stretch-content-grid .b-content__inline_inner { padding-left: 0 !important; padding-right: 0 !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar) { display: flex !important; align-items: flex-start !important; gap: 20px !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar)::before,
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar)::after { display: none !important; content: none !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) .b-content__inline_inner:has(.b-content__inline_sidebar) > .b-content__inline_items { flex: 1 1 0% !important; width: auto !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) .b-content__inline_sidebar { width: 300px !important; flex: 0 0 300px !important; float: none !important; position: static !important; margin: 0 !important; box-sizing: border-box !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) body.r4-content-size-mobile .b-content__inline_inner:has(.b-content__inline_sidebar) { flex-direction: column !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) body.r4-content-size-mobile .b-content__inline_inner:has(.b-content__inline_sidebar) > .b-content__inline_items { width: 100% !important; flex: none !important; }
+        html.hde-stretch-content-grid:not(.hde-hide-hot-series) body.r4-content-size-mobile .b-content__inline_sidebar { width: 100% !important; flex: none !important; }
+        html.hde-stretch-content-grid .b-content__inline_items {
             display: grid !important; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)) !important;
             column-gap: 16px !important; row-gap: 20px !important; justify-content: stretch !important; align-items: stretch !important;
             float: none !important; flex: 1 1 auto !important; min-width: 0 !important; width: 100% !important; max-width: 100% !important;
             margin: 0 !important; padding: 0 !important; box-sizing: border-box !important;
         }
-        html.custom-stretch-content-grid .b-content__inline_items::before,
-        html.custom-stretch-content-grid .b-content__inline_items::after { display: none !important; content: none !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > .b-content__inline_item { width: auto !important; min-width: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; float: none !important; box-sizing: border-box !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > .b-content__inline_item.r4-hode-countries-couner-item { width: 100% !important; height: auto !important; aspect-ratio: 166 / 250; }
-        html.custom-stretch-content-grid .b-content__inline_items > .b-content__inline_item :is(.b-content__inline_item-cover, .b-content__inline_item-link) { width: 100% !important; box-sizing: border-box !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > .b-content__inline_item .b-content__inline_item-cover > a { display: block !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > .b-content__inline_item .b-content__inline_item-cover img { width: 100% !important; height: auto !important; aspect-ratio: 166 / 250; object-fit: cover; display: block !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > :is(.b-navigation, .b-content__inline_more) { grid-column: 1 / -1 !important; width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
-        html.custom-stretch-content-grid .b-content__inline_items > :is(.clear, br) { display: none !important; }
+        html.hde-stretch-content-grid .b-content__inline_items::before,
+        html.hde-stretch-content-grid .b-content__inline_items::after { display: none !important; content: none !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > .b-content__inline_item { width: auto !important; min-width: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; float: none !important; box-sizing: border-box !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > .b-content__inline_item.r4-hode-countries-couner-item { width: 100% !important; height: auto !important; aspect-ratio: 166 / 250; }
+        html.hde-stretch-content-grid .b-content__inline_items > .b-content__inline_item :is(.b-content__inline_item-cover, .b-content__inline_item-link) { width: 100% !important; box-sizing: border-box !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > .b-content__inline_item .b-content__inline_item-cover > a { display: block !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > .b-content__inline_item .b-content__inline_item-cover img { width: 100% !important; height: auto !important; aspect-ratio: 166 / 250; object-fit: cover; display: block !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > :is(.b-navigation, .b-content__inline_more) { grid-column: 1 / -1 !important; width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }
+        html.hde-stretch-content-grid .b-content__inline_items > :is(.clear, br) { display: none !important; }
 
         /* Расширение слайдера новинок строго в край сетки HDrezka Improvement */
-        html.custom-expand-newest-slider body .b-newest_slider_wrapper { width: 100% !important; min-width: 0 !important; max-width: none !important; padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider body .b-newest_slider { width: var(--r2t-slider-wrap-w, 100%) !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; position: relative !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider .b-newest_slider__title { width: auto !important; padding-left: 30px !important; padding-right: 30px !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider .b-newest_slider__wrapper { width: 100% !important; max-width: 100% !important; padding: 0 30px !important; margin: 0 !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider .b-newest_slider__inner { width: 100% !important; max-width: 100% !important; margin: 0 !important; overflow: hidden !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider #newest-slider-content.b-newest_slider__list {
+        html.hde-expand-newest-slider body .b-newest_slider_wrapper { width: 100% !important; min-width: 0 !important; max-width: none !important; padding-left: 0 !important; padding-right: 0 !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider body .b-newest_slider { width: var(--hde-slider-wrap-w, 100%) !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; position: relative !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider .b-newest_slider__title { width: auto !important; padding-left: 30px !important; padding-right: 30px !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider .b-newest_slider__wrapper { width: 100% !important; max-width: 100% !important; padding: 0 30px !important; margin: 0 !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider .b-newest_slider__inner { width: 100% !important; max-width: 100% !important; margin: 0 !important; overflow: hidden !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider #newest-slider-content.b-newest_slider__list {
             display: flex !important; flex-wrap: nowrap !important; align-items: flex-start !important; gap: 12px !important;
             width: max-content !important; left: 0 !important; margin-left: 0 !important;
             transition: transform .32s ease !important; will-change: transform;
         }
-        html.custom-expand-newest-slider #newest-slider-content .b-content__inline_item {
-            flex: 0 0 var(--r2t-slider-item-w, 108px) !important; width: var(--r2t-slider-item-w, 108px) !important;
-            min-width: var(--r2t-slider-item-w, 108px) !important; max-width: var(--r2t-slider-item-w, 108px) !important;
+        html.hde-expand-newest-slider #newest-slider-content .b-content__inline_item {
+            flex: 0 0 var(--hde-slider-item-w, 108px) !important; width: var(--hde-slider-item-w, 108px) !important;
+            min-width: var(--hde-slider-item-w, 108px) !important; max-width: var(--hde-slider-item-w, 108px) !important;
             margin: 0 !important; float: none !important; box-sizing: border-box !important;
         }
-        html.custom-expand-newest-slider #newest-slider-content :is(.b-content__inline_item-cover, .b-content__inline_item-link) { width: 100% !important; box-sizing: border-box !important; }
-        html.custom-expand-newest-slider #newest-slider-content .b-content__inline_item-cover img { width: 100% !important; height: auto !important; aspect-ratio: 92 / 140; object-fit: cover; display: block !important; }
-        html.custom-expand-newest-slider #newest-slider-content .b-content__inline_item-link { white-space: normal !important; }
-        html.custom-expand-newest-slider .b-newest_slider .cntrl.prev { left: 0 !important; }
-        html.custom-expand-newest-slider .b-newest_slider .cntrl.next { right: 0 !important; }
+        html.hde-expand-newest-slider #newest-slider-content :is(.b-content__inline_item-cover, .b-content__inline_item-link) { width: 100% !important; box-sizing: border-box !important; }
+        html.hde-expand-newest-slider #newest-slider-content .b-content__inline_item-cover img { width: 100% !important; height: auto !important; aspect-ratio: 92 / 140; object-fit: cover; display: block !important; }
+        html.hde-expand-newest-slider #newest-slider-content .b-content__inline_item-link { white-space: normal !important; }
+        html.hde-expand-newest-slider .b-newest_slider .cntrl.prev { left: 0 !important; }
+        html.hde-expand-newest-slider .b-newest_slider .cntrl.next { right: 0 !important; }
 
         /* Панель под плеером и скрытие текущей озвучки */
-        html.custom-hide-social-bar .b-post__social_holder_wrapper { display: none !important; }
-        html.custom-hide-social-bar .b-post .b-post__rating_table { margin-top: 15px !important; }
-        html.custom-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button) .b-translator__item.active { display: none !important; }
-        html.custom-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button)::after { content: ''; display: table; clear: both; }
-        html.custom-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button) .r4-toggle-translators-button { margin-top: 3px !important; margin-left: 0 !important; }
+        html.hde-hide-social-bar .b-post__social_holder_wrapper { display: none !important; }
+        html.hde-hide-social-bar .b-post .b-post__rating_table { margin-top: 15px !important; }
+        html.hde-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button) .b-translator__item.active { display: none !important; }
+        html.hde-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button)::after { content: ''; display: table; clear: both; }
+        html.hde-hide-active-translator body.r4-translators-hide-enabled:not(.r4-show-translators) .b-translators__block:not(.r4-show-translators) .b-translators__list:not(.r4-show-translators):has(.r4-toggle-translators-button) .r4-toggle-translators-button { margin-top: 3px !important; margin-left: 0 !important; }
 
         /* Единая фиксированная шапка, перенос логотипа и совместимость с full-page плеером и mobile 580px */
-        #custom-header-fixed { display: contents; }
-        #custom-header-spacer { display: none; width: 100%; height: 0; pointer-events: none; }
-        html.custom-fixed-header body.fixed-header { padding-top: 0 !important; }
-        html.custom-fixed-header #custom-header-fixed { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; z-index: 99999 !important; display: flex !important; flex-direction: column !important; overflow: visible !important; background: #09161c; }
-        html.custom-fixed-header body.r4-player-full-page #custom-header-fixed { display: none !important; }
-        html.custom-fixed-header #custom-header-fixed :is(#top-head, #top-nav) { position: relative !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; margin: 0 !important; transform: none !important; overflow: visible !important; }
-        html.custom-fixed-header #custom-header-fixed #top-head { z-index: 2 !important; }
-        html.custom-fixed-header #custom-header-fixed #top-nav { z-index: 1 !important; }
-        html.custom-fixed-header #top-nav-wrapper { display: none !important; height: 0 !important; }
-        html.custom-fixed-header #custom-header-spacer { display: block !important; }
-        html.custom-fixed-header :is(.b-player, #r2t-player-box, #hd-comments-list) { scroll-margin-top: calc(var(--r2t-header-h, 80px) + 8px); }
+        #hde-header-fixed { display: contents; }
+        #hde-header-spacer { display: none; width: 100%; height: 0; pointer-events: none; }
+        html.hde-fixed-header body.fixed-header { padding-top: 0 !important; }
+        html.hde-fixed-header #hde-header-fixed { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; z-index: 99999 !important; display: flex !important; flex-direction: column !important; overflow: visible !important; background: #09161c; }
+        html.hde-fixed-header body.r4-player-full-page #hde-header-fixed { display: none !important; }
+        html.hde-fixed-header #hde-header-fixed :is(#top-head, #top-nav) { position: relative !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; margin: 0 !important; transform: none !important; overflow: visible !important; }
+        html.hde-fixed-header #hde-header-fixed #top-head { z-index: 2 !important; }
+        html.hde-fixed-header #hde-header-fixed #top-nav { z-index: 1 !important; }
+        html.hde-fixed-header #top-nav-wrapper { display: none !important; height: 0 !important; }
+        html.hde-fixed-header #hde-header-spacer { display: block !important; }
+        html.hde-fixed-header :is(.b-player, #hde-player-box, #hd-comments-list) { scroll-margin-top: calc(var(--hde-header-h, 80px) + 8px); }
 
-        html.custom-logo-left :is(.b-tophead__subscribe-dropdown, .b-tophead__holiday_icon) { display: none !important; }
-        html.custom-logo-left #top-head .b-tophead-left { float: left !important; display: flex !important; align-items: center !important; gap: 12px !important; height: 40px !important; }
-        html.custom-logo-left #top-head .b-tophead__logo { position: static !important; left: auto !important; top: auto !important; margin: 0 !important; float: none !important; display: inline-flex !important; align-items: center !important; transform-origin: left center !important; }
-        html.custom-logo-left body.r4-content-size-mobile #top-head .b-tophead__logo { scale: 0.75 !important; }
-        html.custom-popular-links body.r4-content-size-mobile .custom-tophead-popular { display: none !important; }
+        html.hde-logo-left :is(.b-tophead__subscribe-dropdown, .b-tophead__holiday_icon) { display: none !important; }
+        html.hde-logo-left #top-head .b-tophead-left { float: left !important; display: flex !important; align-items: center !important; gap: 12px !important; height: 40px !important; }
+        html.hde-logo-left #top-head .b-tophead__logo { position: static !important; left: auto !important; top: auto !important; margin: 0 !important; float: none !important; display: inline-flex !important; align-items: center !important; transform-origin: left center !important; }
+        html.hde-logo-left body.r4-content-size-mobile #top-head .b-tophead__logo { scale: 0.75 !important; }
+        html.hde-popular-links body.r4-content-size-mobile .hde-tophead-popular { display: none !important; }
 
         /* Кнопка настроек на месте темы (скрываем нативный свитчер только если меню Improvement загружено) */
-        #top-head:has(.r4-settings.custom-moved-settings) .b-theme__switcher { display: none !important; }
-        #top-head .r4-settings.custom-moved-settings { float: right !important; position: relative !important; margin-left: 12px !important; }
-        #top-head .r4-settings.custom-moved-settings > ul { left: auto !important; right: 0 !important; }
+        #top-head:has(.r4-settings.hde-moved-settings) .b-theme__switcher { display: none !important; }
+        #top-head .r4-settings.hde-moved-settings { float: right !important; position: relative !important; margin-left: 12px !important; }
+        #top-head .r4-settings.hde-moved-settings > ul { left: auto !important; right: 0 !important; }
 
         .r4-settings > ul {
             width: 365px !important; max-width: calc(100vw - 24px) !important;
@@ -862,26 +888,26 @@
         .r4-settings:has(> ul:not(.hidden))::before { top: 40px !important; left: 20px !important; border-left: 10px solid transparent !important; border-right: 10px solid transparent !important; border-bottom: 10px solid #222d33 !important; z-index: 10 !important; }
         .r4-settings:has(> ul:not(.hidden))::after { top: 44px !important; left: 21px !important; border-left: 9px solid transparent !important; border-right: 9px solid transparent !important; border-bottom: 9px solid #313131 !important; z-index: 11 !important; }
         body.b-theme__template__night .r4-settings:has(> ul:not(.hidden))::after { border-bottom-color: #060f13 !important; }
-        #top-head .r4-settings.custom-moved-settings:has(> ul:not(.hidden))::before { left: auto !important; right: 14px !important; }
-        #top-head .r4-settings.custom-moved-settings:has(> ul:not(.hidden))::after { left: auto !important; right: 15px !important; }
+        #top-head .r4-settings.hde-moved-settings:has(> ul:not(.hidden))::before { left: auto !important; right: 14px !important; }
+        #top-head .r4-settings.hde-moved-settings:has(> ul:not(.hidden))::after { left: auto !important; right: 15px !important; }
         .r4-settings > ul .r4-tooltip .tooltiptext { left: auto !important; right: -52px !important; top: 28px !important; width: 315px !important; max-width: 315px !important; box-sizing: border-box !important; white-space: normal !important; z-index: 20 !important; }
         .r4-settings > ul .r4-setting-opensubtitles-key .r4-tooltip .tooltiptext { right: -4px !important; }
         .r4-settings > ul .r4-tooltip .tooltiptext::before,
         .r4-settings > ul .r4-tooltip .tooltiptext::after { display: none !important; }
 
         /* Популярные в шапке */
-        .custom-tophead-popular { display: none !important; }
-        html.custom-popular-links .custom-tophead-popular { float: left !important; display: inline-block !important; color: #b6bec2; font: 12px/40px Arial, sans-serif; white-space: nowrap; padding: 0 !important; margin: 0 18px 0 0 !important; }
-        .custom-tophead-popular, .custom-tophead-popular a { text-transform: none !important; letter-spacing: normal !important; font-family: inherit !important; font-size: inherit !important; font-weight: inherit !important; }
-        .custom-tophead-popular a { color: inherit !important; text-decoration: none !important; padding: 0 !important; margin: 0 !important; background: none !important; border: 0 !important; float: none !important; display: inline !important; transition: color .15s; }
-        .custom-tophead-popular a:hover { color: #fff !important; text-decoration: underline !important; }
+        .hde-tophead-popular { display: none !important; }
+        html.hde-popular-links .hde-tophead-popular { float: left !important; display: inline-block !important; color: #b6bec2; font: 12px/40px Arial, sans-serif; white-space: nowrap; padding: 0 !important; margin: 0 18px 0 0 !important; }
+        .hde-tophead-popular, .hde-tophead-popular a { text-transform: none !important; letter-spacing: normal !important; font-family: inherit !important; font-size: inherit !important; font-weight: inherit !important; }
+        .hde-tophead-popular a { color: inherit !important; text-decoration: none !important; padding: 0 !important; margin: 0 !important; background: none !important; border: 0 !important; float: none !important; display: inline !important; transition: color .15s; }
+        .hde-tophead-popular a:hover { color: #fff !important; text-decoration: underline !important; }
 
-        /* Раздел «Свои функции» + категории и 3-позиционный тумблер */
-        .custom-hi-submenu { position: relative; cursor: pointer; }
-        .custom-hi-submenu > ul { background: #212121; margin: 30px -10px -5px; padding: 10px 0; cursor: auto; }
-        body.b-theme__template__night .custom-hi-submenu > ul { background: #0c171d; }
-        .custom-hi-submenu > ul > li { color: #777; font-size: 10px; font-weight: bold; margin: 0 !important; padding: 5px 10px; min-height: 30px; }
-        .custom-hi-submenu > ul > li.custom-hi-group-header {
+        /* Раздел «HDrezka Extended» + категории и 3-позиционный тумблер */
+        .hde-submenu { position: relative; cursor: pointer; }
+        .hde-submenu > ul { background: #212121; margin: 30px -10px -5px; padding: 10px 0; cursor: auto; }
+        body.b-theme__template__night .hde-submenu > ul { background: #0c171d; }
+        .hde-submenu > ul > li { color: #777; font-size: 10px; font-weight: bold; margin: 0 !important; padding: 5px 10px; min-height: 30px; }
+        .hde-submenu > ul > li.hde-group-header {
             min-height: 0 !important;
             padding: 9px 10px 4px !important;
             margin-top: 6px !important;
@@ -893,86 +919,86 @@
             pointer-events: none !important;
             user-select: none !important;
         }
-        .custom-hi-submenu > ul > li.custom-hi-group-header:first-child {
+        .hde-submenu > ul > li.hde-group-header:first-child {
             margin-top: 0 !important;
             padding-top: 2px !important;
             border-top: 0 !important;
         }
-        html:not(.custom-group-menu) .custom-hi-submenu > ul > li.custom-hi-group-header {
+        html:not(.hde-group-menu) .hde-submenu > ul > li.hde-group-header {
             display: none !important;
         }
-        .custom-hi-submenu > ul > li .r4-setting { display: inline-block; width: 100%; cursor: pointer; }
-        .custom-hi-submenu > ul > li .r4-tumbler { float: right; width: 40px !important; }
-        .custom-hi-submenu > ul > li .custom-hi-tri-item .r4-tumbler { width: 60px !important; }
-        .custom-hi-submenu .r4-setting-submenu-arrow { transition: transform .18s ease !important; }
-        .custom-hi-item .r4-tumbler-dot { transform: translateX(0%) !important; }
-        .custom-hi-item.is-on .r4-tumbler-dot { transform: translateX(100%) !important; }
-        .custom-hi-tri-item[data-tri-idx="0"] .r4-tumbler-dot { transform: translateX(0%) !important; }
-        .custom-hi-tri-item[data-tri-idx="1"] .r4-tumbler-dot { transform: translateX(100%) !important; }
-        .custom-hi-tri-item[data-tri-idx="2"] .r4-tumbler-dot { transform: translateX(200%) !important; }
+        .hde-submenu > ul > li .r4-setting { display: inline-block; width: 100%; cursor: pointer; }
+        .hde-submenu > ul > li .r4-tumbler { float: right; width: 40px !important; }
+        .hde-submenu > ul > li .hde-tri-item .r4-tumbler { width: 60px !important; }
+        .hde-submenu .r4-setting-submenu-arrow { transition: transform .18s ease !important; }
+        .hde-item .r4-tumbler-dot { transform: translateX(0%) !important; }
+        .hde-item.is-on .r4-tumbler-dot { transform: translateX(100%) !important; }
+        .hde-tri-item[data-tri-idx="0"] .r4-tumbler-dot { transform: translateX(0%) !important; }
+        .hde-tri-item[data-tri-idx="1"] .r4-tumbler-dot { transform: translateX(100%) !important; }
+        .hde-tri-item[data-tri-idx="2"] .r4-tumbler-dot { transform: translateX(200%) !important; }
 
         /* Рейтинги Rotten Tomatoes и TapeOp (включая режим r4-player-no-margin) */
-        html.custom-rt-enabled :is(#r2t-rt-holder, .b-post__info_rates) { display: block !important; float: none !important; clear: both !important; padding: 0 !important; }
-        html.custom-rt-enabled #r2t-rt-holder { margin: 0 !important; }
-        html.custom-rt-enabled .b-post__info_rates { margin: 0 0 4px 0 !important; }
-        html.custom-rt-enabled td > .b-post__info_rates:last-child { margin-bottom: 0 !important; }
-        html:not(.custom-rt-enabled) :is(#r2t-rt-holder, #r2t-custom-rates-row) { display: none !important; }
+        html.hde-rt-enabled :is(#hde-rt-holder, .b-post__info_rates) { display: block !important; float: none !important; clear: both !important; padding: 0 !important; }
+        html.hde-rt-enabled #hde-rt-holder { margin: 0 !important; }
+        html.hde-rt-enabled .b-post__info_rates { margin: 0 0 4px 0 !important; }
+        html.hde-rt-enabled td > .b-post__info_rates:last-child { margin-bottom: 0 !important; }
+        html:not(.hde-rt-enabled) :is(#hde-rt-holder, #hde-custom-rates-row) { display: none !important; }
 
-        .r2t-hidden { display: none !important; }
-        .r2t-translator-item { cursor: pointer; user-select: none; }
+        .hde-hidden { display: none !important; }
+        .hde-translator-item { cursor: pointer; user-select: none; }
         .b-translators__block { margin-bottom: 0 !important; }
-        .r2t-player-box { width: 100%; margin: 0 !important; padding: 0 !important; background: #000; position: relative; overflow: hidden; box-sizing: border-box; }
-        body.r4-player-no-margin #r2t-player-box { width: calc(100% + 60px) !important; margin-left: -30px !important; margin-right: -30px !important; }
-        .r2t-iframe { width: 100%; height: 460px; border: 0; margin: 0; padding: 0; display: block; background: #000; }
+        .hde-player-box { width: 100%; margin: 0 !important; padding: 0 !important; background: #000; position: relative; overflow: hidden; box-sizing: border-box; }
+        body.r4-player-no-margin #hde-player-box { width: calc(100% + 60px) !important; margin-left: -30px !important; margin-right: -30px !important; }
+        .hde-iframe { width: 100%; height: 460px; border: 0; margin: 0; padding: 0; display: block; background: #000; }
 
         /* Панель кнопок под рейтингом (Отзывы | В закладки | История просмотра | Посмотреть позже) */
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions { display: block !important; width: 100% !important; border-collapse: collapse !important; border-spacing: 0 !important; margin: 15px 0 20px 0 !important; padding: 0 !important; }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions > tbody { display: block !important; width: 100% !important; }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions > tbody > tr { display: flex !important; align-items: stretch !important; width: 100% !important; gap: 2px !important; }
-        html:is(.custom-watch-later, .custom-watch-history) body.r4-content-size-mobile .b-post .b-post__actions > tbody > tr { flex-wrap: wrap !important; }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions > tbody > tr > td { flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; display: flex !important; align-items: stretch !important; position: relative !important; overflow: visible !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }
-        html:is(.custom-watch-later, .custom-watch-history) body.r4-content-size-mobile .b-post .b-post__actions > tbody > tr > td { flex: 1 1 calc(50% - 2px) !important; }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions :is(.b-sideactions__reviews, .b-sideactions__fav, .b-sideactions__history, .b-sideactions__later, [id^="fav-id-"]) { width: 100% !important; display: flex !important; align-items: stretch !important; position: relative !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions .btn {
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions { display: block !important; width: 100% !important; border-collapse: collapse !important; border-spacing: 0 !important; margin: 15px 0 20px 0 !important; padding: 0 !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions > tbody { display: block !important; width: 100% !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions > tbody > tr { display: flex !important; align-items: stretch !important; width: 100% !important; gap: 2px !important; }
+        html:is(.hde-watch-later, .hde-watch-history) body.r4-content-size-mobile .b-post .b-post__actions > tbody > tr { flex-wrap: wrap !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions > tbody > tr > td { flex: 1 1 0 !important; min-width: 0 !important; width: auto !important; display: flex !important; align-items: stretch !important; position: relative !important; overflow: visible !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }
+        html:is(.hde-watch-later, .hde-watch-history) body.r4-content-size-mobile .b-post .b-post__actions > tbody > tr > td { flex: 1 1 calc(50% - 2px) !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions :is(.b-sideactions__reviews, .b-sideactions__fav, .b-sideactions__history, .b-sideactions__later, [id^="fav-id-"]) { width: 100% !important; display: flex !important; align-items: stretch !important; position: relative !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions .btn {
             width: 100% !important; height: 38px !important; min-height: 38px !important; max-height: 38px !important;
             line-height: 1 !important; padding: 0 12px !important; margin: 0 !important; font-size: 13px !important; font-weight: bold !important;
             box-sizing: border-box !important; display: inline-flex !important; align-items: center !important; justify-content: center !important;
             gap: 0 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
             border: 0 !important; border-radius: 0 !important; box-shadow: none !important; transition: background-color .15s ease, color .15s ease !important;
         }
-        html:is(.custom-watch-later, .custom-watch-history) .b-post .b-post__actions .btn em { font-style: normal !important; }
-        html:is(.custom-watch-later, .custom-watch-history) :is(body, body.r4-style) .b-post .b-post__actions .btn { background: #ddd !important; color: #000 !important; }
-        html:is(.custom-watch-later, .custom-watch-history) :is(body, body.r4-style) .b-post .b-post__actions .btn:hover { background: #d0d5d8 !important; color: #000 !important; }
-        html:is(.custom-watch-later, .custom-watch-history) :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn { background: #192125 !important; color: #fff !important; }
-        html:is(.custom-watch-later, .custom-watch-history) :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn:hover { background: #222d33 !important; color: #fff !important; }
+        html:is(.hde-watch-later, .hde-watch-history) .b-post .b-post__actions .btn em { font-style: normal !important; }
+        html:is(.hde-watch-later, .hde-watch-history) :is(body, body.r4-style) .b-post .b-post__actions .btn { background: #ddd !important; color: #000 !important; }
+        html:is(.hde-watch-later, .hde-watch-history) :is(body, body.r4-style) .b-post .b-post__actions .btn:hover { background: #d0d5d8 !important; color: #000 !important; }
+        html:is(.hde-watch-later, .hde-watch-history) :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn { background: #192125 !important; color: #fff !important; }
+        html:is(.hde-watch-later, .hde-watch-history) :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn:hover { background: #222d33 !important; color: #fff !important; }
 
-        html.custom-fav-highlight :is(body, body.r4-style) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .custom-fav-saved) { background: #d4eef2 !important; color: #005662 !important; }
-        html.custom-fav-highlight :is(body, body.r4-style) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .custom-fav-saved):hover { background: #c2e5eb !important; color: #005662 !important; }
-        html.custom-fav-highlight :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .custom-fav-saved) { background: #163a42 !important; color: #4dd0e1 !important; }
-        html.custom-fav-highlight :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .custom-fav-saved):hover { background: #1c4953 !important; color: #4dd0e1 !important; }
+        html.hde-fav-highlight :is(body, body.r4-style) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .hde-fav-saved) { background: #d4eef2 !important; color: #005662 !important; }
+        html.hde-fav-highlight :is(body, body.r4-style) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .hde-fav-saved):hover { background: #c2e5eb !important; color: #005662 !important; }
+        html.hde-fav-highlight :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .hde-fav-saved) { background: #163a42 !important; color: #4dd0e1 !important; }
+        html.hde-fav-highlight :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .b-sideactions__fav .btn:is(.btn-primary, .hde-fav-saved):hover { background: #1c4953 !important; color: #4dd0e1 !important; }
 
-        html.custom-watch-history :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-history-btn.is-active { background: #d4eef2 !important; color: #005662 !important; }
-        html.custom-watch-history :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-history-btn.is-active:hover { background: #c2e5eb !important; color: #005662 !important; }
-        html.custom-watch-history :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-history-btn.is-active { background: #163a42 !important; color: #4dd0e1 !important; }
-        html.custom-watch-history :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-history-btn.is-active:hover { background: #1c4953 !important; color: #4dd0e1 !important; }
+        html.hde-watch-history :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-history-btn.is-active { background: #d4eef2 !important; color: #005662 !important; }
+        html.hde-watch-history :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-history-btn.is-active:hover { background: #c2e5eb !important; color: #005662 !important; }
+        html.hde-watch-history :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-history-btn.is-active { background: #163a42 !important; color: #4dd0e1 !important; }
+        html.hde-watch-history :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-history-btn.is-active:hover { background: #1c4953 !important; color: #4dd0e1 !important; }
 
-        html.custom-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-saved { background: #d4eef2 !important; color: #005662 !important; }
-        html.custom-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-saved:hover { background: #c2e5eb !important; }
-        html.custom-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-saved { background: #163a42 !important; color: #4dd0e1 !important; }
-        html.custom-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-saved:hover { background: #1c4953 !important; }
-        html.custom-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-watched { background: #dcf0e2 !important; color: #1b5e20 !important; }
-        html.custom-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-watched:hover { background: #cce7d4 !important; }
-        html.custom-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-watched { background: #193829 !important; color: #81c784 !important; }
-        html.custom-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-watched:hover { background: #204734 !important; }
-        html.custom-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-error { background: #f8d7da !important; color: #842029 !important; }
-        html.custom-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.r2t-watch-later-btn.is-error { background: #3d1c20 !important; color: #ef9a9a !important; }
-        html:not(.custom-watch-later) .r2t-actions-later-cell { display: none !important; }
-        html:not(.custom-watch-history) .r2t-actions-history-cell { display: none !important; }
+        html.hde-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-later-btn.is-saved { background: #d4eef2 !important; color: #005662 !important; }
+        html.hde-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-later-btn.is-saved:hover { background: #c2e5eb !important; }
+        html.hde-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-later-btn.is-saved { background: #163a42 !important; color: #4dd0e1 !important; }
+        html.hde-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-later-btn.is-saved:hover { background: #1c4953 !important; }
+        html.hde-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-later-btn.is-watched { background: #dcf0e2 !important; color: #1b5e20 !important; }
+        html.hde-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-later-btn.is-watched:hover { background: #cce7d4 !important; }
+        html.hde-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-later-btn.is-watched { background: #193829 !important; color: #81c784 !important; }
+        html.hde-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-later-btn.is-watched:hover { background: #204734 !important; }
+        html.hde-watch-later :is(body, body.r4-style) .b-post .b-post__actions .btn.hde-watch-later-btn.is-error { background: #f8d7da !important; color: #842029 !important; }
+        html.hde-watch-later :is(body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-post .b-post__actions .btn.hde-watch-later-btn.is-error { background: #3d1c20 !important; color: #ef9a9a !important; }
+        html:not(.hde-watch-later) .hde-actions-later-cell { display: none !important; }
+        html:not(.hde-watch-history) .hde-actions-history-cell { display: none !important; }
     `;
 
     function ensureStyleElement() {
         const target = document.head || document.documentElement;
-        if (target && !document.getElementById('hdrezka-custom-addon-styles')) {
+        if (target && !document.getElementById('hdrezka-extended-styles')) {
             runSafeDomUpdate(() => target.appendChild(baseStyle));
         }
     }
@@ -985,20 +1011,20 @@
     // 2. БАННЕРЫ, ГОРЯЧИЕ СЕРИАЛЫ, СЕТКА, СЛАЙДЕР НОВИНОК, ПАНЕЛИ И ВРЕМЯ
     // =========================================================================
     function hidePromoBanners() {
-        const toHide = Array.from(document.querySelectorAll('.b-dwnapp:not(.custom-hidden-promo-banner), .r4-russia:not(.custom-hidden-promo-banner)'));
+        const toHide = Array.from(document.querySelectorAll('.b-dwnapp:not(.hde-hidden-promo-banner), .r4-russia:not(.hde-hidden-promo-banner)'));
         const main = document.getElementById('main');
         if (main) {
             const sliderWrapper = main.querySelector('.b-newest_slider_wrapper');
             const stopNode = main.querySelector('.b-collections__newest') || main.querySelector('.b-container.b-content');
             if (sliderWrapper && stopNode) {
                 for (let cur = sliderWrapper.nextElementSibling; cur && cur !== stopNode; cur = cur.nextElementSibling) {
-                    if (!cur.classList.contains('custom-hidden-promo-banner')) toHide.push(cur);
+                    if (!cur.classList.contains('hde-hidden-promo-banner')) toHide.push(cur);
                 }
             }
-            const skipIds = new Set(['custom-header-fixed', 'custom-header-spacer', 'top-head', 'top-nav', 'top-nav-wrapper']);
+            const skipIds = new Set(['hde-header-fixed', 'hde-header-spacer', 'top-head', 'top-nav', 'top-nav-wrapper']);
             for (const el of main.children) {
                 if (checkedBannerNodes.has(el)) continue;
-                if (skipIds.has(el.id) || el.matches('.custom-hidden-promo-banner, .b-newest_slider_wrapper, .b-collections__newest, .b-container')) {
+                if (skipIds.has(el.id) || el.matches('.hde-hidden-promo-banner, .b-newest_slider_wrapper, .b-collections__newest, .b-container')) {
                     checkedBannerNodes.add(el);
                     continue;
                 }
@@ -1009,22 +1035,21 @@
                 if (html.includes('android_hdrezka_app') || /terroris/i.test(href) || /terroris/i.test(html)) toHide.push(el);
             }
         }
-        if (toHide.length) runSafeDomUpdate(() => toHide.forEach(el => el.classList.add('custom-hidden-promo-banner')));
+        if (toHide.length) runSafeDomUpdate(() => toHide.forEach(el => el.classList.add('hde-hidden-promo-banner')));
     }
 
     function markHotSeriesBlocks() {
         const toMark = [];
-        document.querySelectorAll('.b-seriesupdate__wrapper, .b-content__inline_sidebar').forEach(el => {
-            if (el.classList.contains('custom-hot-series-block')) return;
+        document.querySelectorAll('.b-seriesupdate__wrapper:not(.hde-hot-series-block), .b-content__inline_sidebar:not(.hde-hot-series-block)').forEach(el => {
             if (el.classList.contains('b-seriesupdate__wrapper')) {
                 toMark.push(el);
                 const sb = el.closest('.b-content__inline_sidebar');
-                if (sb && !sb.classList.contains('custom-hot-series-block')) toMark.push(sb);
+                if (sb && !sb.classList.contains('hde-hot-series-block')) toMark.push(sb);
             } else if (el.querySelector('.b-seriesupdate__wrapper, .b-seriesupdate__block, .b-seriesupdate__block_list') || /Горячие обновления сериалов/i.test(el.textContent || '')) {
                 toMark.push(el);
             }
         });
-        if (toMark.length) runSafeDomUpdate(() => toMark.forEach(el => el.classList.add('custom-hot-series-block')));
+        if (toMark.length) runSafeDomUpdate(() => toMark.forEach(el => el.classList.add('hde-hot-series-block')));
     }
 
     function getReferenceWrapperWidth() {
@@ -1056,17 +1081,17 @@
         if (!slider || !content) return;
         newestSliderRuntime.lastItemCount = content.childElementCount;
         if (!settings.expandNewestSlider) {
-            if (content.style.transform || content.style.getPropertyValue('--r2t-slider-item-w') || slider.style.getPropertyValue('--r2t-slider-wrap-w')) {
+            if (content.style.transform || content.style.getPropertyValue('--hde-slider-item-w') || slider.style.getPropertyValue('--hde-slider-wrap-w')) {
                 runSafeDomUpdate(() => {
-                    slider.style.removeProperty('--r2t-slider-wrap-w');
+                    slider.style.removeProperty('--hde-slider-wrap-w');
                     content.style.removeProperty('transform');
-                    content.style.removeProperty('--r2t-slider-item-w');
+                    content.style.removeProperty('--hde-slider-item-w');
                 });
             }
             return;
         }
         const refW = getReferenceWrapperWidth();
-        if (refW) runSafeDomUpdate(() => setStyleIfChanged(slider, '--r2t-slider-wrap-w', refW + 'px'));
+        if (refW) runSafeDomUpdate(() => setStyleIfChanged(slider, '--hde-slider-wrap-w', refW + 'px'));
 
         const m = getNewestSliderMetrics();
         if (!m) return;
@@ -1074,7 +1099,7 @@
         const widthVal = m.itemWidth.toFixed(2) + 'px';
         const transformVal = `translateX(-${Math.round(newestSliderRuntime.offset * (m.itemWidth + m.gap))}px)`;
         runSafeDomUpdate(() => {
-            setStyleIfChanged(content, '--r2t-slider-item-w', widthVal);
+            setStyleIfChanged(content, '--hde-slider-item-w', widthVal);
             if (content.style.transform !== transformVal) content.style.transform = transformVal;
         });
     }
@@ -1082,8 +1107,7 @@
     function syncNewestSliderIfNeeded() {
         const content = document.getElementById('newest-slider-content');
         if (!content) return;
-        const count = content.childElementCount;
-        if (count !== newestSliderRuntime.lastItemCount) {
+        if (content.childElementCount !== newestSliderRuntime.lastItemCount) {
             syncNewestSliderLayout();
         }
     }
@@ -1126,17 +1150,17 @@
         syncNewestSliderLayout();
     }
 
-    const applyGroupCustomMenu = (v) => setRootFeature('groupCustomMenu', 'custom-group-menu', v);
-    const applyHideHotSeries = (v) => setRootFeature('hideHotSeries', 'custom-hide-hot-series', v, markHotSeriesBlocks);
-    const applyStretchContentGrid = (v) => setRootFeature('stretchContentGrid', 'custom-stretch-content-grid', v);
-    const applyExpandNewestSlider = (v) => setRootFeature('expandNewestSlider', 'custom-expand-newest-slider', v, () => {
+    const applyGroupCustomMenu = (v) => setRootFeature('groupCustomMenu', 'hde-group-menu', v);
+    const applyHideHotSeries = (v) => setRootFeature('hideHotSeries', 'hde-hide-hot-series', v, markHotSeriesBlocks);
+    const applyStretchContentGrid = (v) => setRootFeature('stretchContentGrid', 'hde-stretch-content-grid', v);
+    const applyExpandNewestSlider = (v) => setRootFeature('expandNewestSlider', 'hde-expand-newest-slider', v, () => {
         newestSliderRuntime.offset = 0;
         installNewestSliderControls();
         requestAnimationFrame(syncNewestSliderLayout);
     });
-    const applyHideSocialBar = (v) => setRootFeature('hideSocialBar', 'custom-hide-social-bar', v);
-    const applyHideActiveTranslator = (v) => setRootFeature('hideActiveTranslator', 'custom-hide-active-translator', v);
-    const applyHighlightActiveFavs = (v) => setRootFeature('highlightActiveFavs', 'custom-fav-highlight', v, normalizeFavoriteButtonText);
+    const applyHideSocialBar = (v) => setRootFeature('hideSocialBar', 'hde-hide-social-bar', v);
+    const applyHideActiveTranslator = (v) => setRootFeature('hideActiveTranslator', 'hde-hide-active-translator', v);
+    const applyHighlightActiveFavs = (v) => setRootFeature('highlightActiveFavs', 'hde-fav-highlight', v, normalizeFavoriteButtonText);
 
     function formatMinutesToHours(totalMinutes) {
         const mins = parseInt(totalMinutes, 10);
@@ -1157,12 +1181,14 @@
             }
         }
         if (!cell) return;
-        if (!cell.dataset.r2tOrigDuration) {
+        const modeFlag = settings.convertDuration ? '1' : '0';
+        if (cell.dataset.hdeDurationMode === modeFlag && cell.dataset.hdeOrigDuration) return;
+        if (!cell.dataset.hdeOrigDuration) {
             const raw = (cell.textContent || '').trim();
             if (!raw) return;
-            cell.dataset.r2tOrigDuration = raw;
+            cell.dataset.hdeOrigDuration = raw;
         }
-        const orig = cell.dataset.r2tOrigDuration;
+        const orig = cell.dataset.hdeOrigDuration;
         let target = orig;
         if (settings.convertDuration) {
             const pure = orig.match(/^(\d+)\s*мин\.?(?:\s*\/\s*\d{1,2}:\d{2})?$/i);
@@ -1170,7 +1196,10 @@
                 ? (formatMinutesToHours(pure[1]) || orig)
                 : orig.replace(/(\d+)\s*мин\.?(?:\s*\/\s*\d{1,2}:\d{2})?/i, (full, n) => formatMinutesToHours(n) || full);
         }
-        if ((cell.textContent || '').trim() !== target) runSafeDomUpdate(() => { cell.textContent = target; });
+        runSafeDomUpdate(() => {
+            if ((cell.textContent || '').trim() !== target) cell.textContent = target;
+            cell.dataset.hdeDurationMode = modeFlag;
+        });
     }
 
     function applyConvertDuration(enabled) {
@@ -1212,7 +1241,7 @@
             const ctrl = row.querySelector('.i-sprt.view[data-id], .i-sprt.delete[data-id]');
             const viewBtn = row.querySelector('.i-sprt.view');
             const infoTxt = (row.querySelector('.td.info')?.textContent || '').trim();
-            const seM = infoTxt.match(/(\d+)\s*сезон\s*(\d+)\s*сери/i);
+            const seM = infoTxt.match(/(\d+)\s*сезон[\s,]+(\d+)\s*сери/i);
             items[postId] = {
                 rowId: (ctrl ? ctrl.getAttribute('data-id') : String(row.id || '').replace(/^videosave-/, '')) || null,
                 isWatched: row.classList.contains('watched-row') || Boolean(viewBtn && viewBtn.classList.contains('watched')),
@@ -1403,8 +1432,8 @@
     function createCatStatusIcon(status) {
         const [title, svg] = STATUS_ICON_META[status] || STATUS_ICON_META.watching;
         const icon = document.createElement('span');
-        icon.className = 'r2t-cat-status-icon';
-        icon.dataset.r2tStatus = status;
+        icon.className = 'hde-cat-status-icon';
+        icon.dataset.hdeStatus = status;
         icon.title = title;
         icon.innerHTML = svg;
         return icon;
@@ -1412,18 +1441,18 @@
 
     function catStatusIconMatches(anchor, status) {
         if (!anchor) return true;
-        const icon = anchor.querySelector(':scope > .r2t-cat-status-icon');
-        return status ? Boolean(icon && icon.dataset.r2tStatus === status) : !icon;
+        const icon = anchor.querySelector(':scope > .hde-cat-status-icon');
+        return status ? Boolean(icon && icon.dataset.hdeStatus === status) : !icon;
     }
 
     function syncCatStatusIcon(anchor, status) {
         if (!anchor) return;
-        const icon = anchor.querySelector(':scope > .r2t-cat-status-icon');
+        const icon = anchor.querySelector(':scope > .hde-cat-status-icon');
         if (!status) {
             if (icon) icon.remove();
             return;
         }
-        if (!icon || icon.dataset.r2tStatus !== status) {
+        if (!icon || icon.dataset.hdeStatus !== status) {
             if (icon) icon.remove();
             anchor.appendChild(createCatStatusIcon(status));
         }
@@ -1447,8 +1476,8 @@
     }
 
     function bindHiddenCounterClick(counterEl) {
-        if (!counterEl || counterEl.dataset.r2tCounterBound === '1') return;
-        counterEl.dataset.r2tCounterBound = '1';
+        if (!counterEl || counterEl.dataset.hdeCounterBound === '1') return;
+        counterEl.dataset.hdeCounterBound = '1';
         counterEl.addEventListener('click', () => {
             if (settings.watchedCatalogMode === 'hide' && !watchedCatalogRuntime.tempRevealed) {
                 watchedCatalogRuntime.tempRevealed = true;
@@ -1460,15 +1489,18 @@
                     document.body.classList.add('r4-hide-countries-dim');
                 });
             }
-            syncWatchedCatalogFilter();
+            syncWatchedCatalogFilter(true);
         });
     }
 
-    function syncWatchedCatalogFilter() {
+    function syncWatchedCatalogFilter(forceRecount = false) {
         if (isContinuePage() || isFavoritesPage()) return;
         syncWatchedCatalogRootClasses();
 
         const eligible = isWatchedCatalogFilterEligiblePage();
+        const hasOurCounter = Boolean(document.querySelector('.hde-hidden-counter-item, .hde-counter-active, [data-hde-merged-count="1"]'));
+        if (!eligible && !hasOurCounter && !document.querySelector('.hde-watched-filtered')) return;
+
         const effectiveMode = getEffectiveWatchedCatalogMode();
         const isHideMode = eligible && effectiveMode === 'hide';
         const isDimOrHide = eligible && (effectiveMode === 'dim' || effectiveMode === 'hide');
@@ -1480,40 +1512,48 @@
         const markUpdates = [];
         for (const container of containers) {
             const allowInContainer = isDimOrHide && (!settings.watchedFilterOnlyFeatured || container.classList.contains('b-content__inline_items'));
-            const cards = container.querySelectorAll(':scope > .b-content__inline_item:not(.r4-hode-countries-couner-item):not(.r2t-hidden-counter-item)');
+            const cards = container.querySelectorAll(':scope > .b-content__inline_item:not(.r4-hode-countries-couner-item):not(.hde-hidden-counter-item)');
             for (const card of cards) {
-                const want = Boolean(allowInContainer && card.classList.contains('r2t-status-watched'));
-                if (card.classList.contains('r2t-watched-filtered') !== want) {
-                    markUpdates.push(() => card.classList.toggle('r2t-watched-filtered', want));
+                const want = Boolean(allowInContainer && card.classList.contains('hde-status-watched'));
+                if (card.classList.contains('hde-watched-filtered') !== want) {
+                    markUpdates.push(() => card.classList.toggle('hde-watched-filtered', want));
                 }
             }
         }
         if (markUpdates.length) runSafeDomUpdate(() => markUpdates.forEach(fn => fn()));
 
-        // Пропускаем обход с getComputedStyle, если режим скрытия выключен и нет наших/объединённых плиток
-        const hasOurCounter = Boolean(document.querySelector('.r2t-hidden-counter-item, .r2t-counter-active, [data-r2t-merged-count="1"]'));
         if (!isHideMode && !hasOurCounter) return;
 
         const r4HideActive = Boolean(document.body?.classList.contains('r4-hide-countries-hide'));
         const counterUpdates = [];
 
         for (const container of containers) {
-            const cards = Array.from(container.querySelectorAll(':scope > .b-content__inline_item:not(.r4-hode-countries-couner-item):not(.r2t-hidden-counter-item)'));
+            const cards = Array.from(container.querySelectorAll(':scope > .b-content__inline_item:not(.r4-hode-countries-couner-item):not(.hde-hidden-counter-item)'));
             if (!cards.length) continue;
+
+            const existingCounters = Array.from(container.querySelectorAll(':scope > .r4-hode-countries-couner-item, :scope > .hde-hidden-counter-item'));
+            const r4Counter = existingCounters.find(el => !el.classList.contains('hde-hidden-counter-item')) || null;
+            const customCounter = existingCounters.find(el => el.classList.contains('hde-hidden-counter-item')) || null;
+            const activeCounter = r4Counter || customCounter;
+
+            let watchedCount = 0;
+            let r4ClassHidden = 0;
+            for (const card of cards) {
+                if (card.classList.contains('hde-watched-filtered')) watchedCount++;
+                if (card.style.display === 'none' || (typeof card.className === 'string' && card.className.includes('r4-hide'))) r4ClassHidden++;
+            }
+            const curSpanText = activeCounter?.querySelector('.r4-hode-countries-couner span')?.textContent || '';
+            const containerSig = `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|${existingCounters.length}|${curSpanText}`;
+            if (!forceRecount && watchedContainerSigMap.get(container) === containerSig) continue;
 
             let totalHidden = 0;
             let hiddenByWatched = 0;
             for (const card of cards) {
-                const byWatched = isHideMode && card.classList.contains('r2t-watched-filtered');
+                const byWatched = isHideMode && card.classList.contains('hde-watched-filtered');
                 const hiddenNow = byWatched || (window.getComputedStyle && window.getComputedStyle(card).display === 'none');
                 if (hiddenNow) totalHidden++;
                 if (byWatched) hiddenByWatched++;
             }
-
-            const existingCounters = Array.from(container.querySelectorAll(':scope > .r4-hode-countries-couner-item, :scope > .r2t-hidden-counter-item'));
-            const r4Counter = existingCounters.find(el => !el.classList.contains('r2t-hidden-counter-item')) || null;
-            const customCounter = existingCounters.find(el => el.classList.contains('r2t-hidden-counter-item')) || null;
-            const activeCounter = r4Counter || customCounter;
 
             if (r4Counter && customCounter) {
                 counterUpdates.push(() => customCounter.remove());
@@ -1524,14 +1564,15 @@
 
             if (!needTileVisible) {
                 if (customCounter) counterUpdates.push(() => customCounter.remove());
-                if (r4Counter && (r4Counter.classList.contains('r2t-counter-active') || r4Counter.dataset.r2tMergedCount === '1')) {
+                if (r4Counter && (r4Counter.classList.contains('hde-counter-active') || r4Counter.dataset.hdeMergedCount === '1')) {
                     counterUpdates.push(() => {
-                        r4Counter.classList.remove('r2t-counter-active');
-                        delete r4Counter.dataset.r2tMergedCount;
+                        r4Counter.classList.remove('hde-counter-active');
+                        delete r4Counter.dataset.hdeMergedCount;
                         const sp = r4Counter.querySelector('.r4-hode-countries-couner span');
                         if (sp && totalHidden > 0 && sp.textContent !== String(totalHidden)) sp.textContent = String(totalHidden);
                     });
                 }
+                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|${r4Counter ? 1 : 0}|${totalHidden || ''}`);
                 continue;
             }
 
@@ -1540,19 +1581,20 @@
             if (activeCounter) {
                 const span = activeCounter.querySelector('.r4-hode-countries-couner span');
                 const needText = span && span.textContent !== String(totalHidden);
-                const needActiveCls = activeCounter.classList.contains('r2t-counter-active') !== needWatchedTile;
-                const needMergedAttr = (activeCounter.dataset.r2tMergedCount === '1') !== needWatchedTile;
+                const needActiveCls = activeCounter.classList.contains('hde-counter-active') !== needWatchedTile;
+                const needMergedAttr = (activeCounter.dataset.hdeMergedCount === '1') !== needWatchedTile;
                 const needTitle = activeCounter.title !== tooltipText;
-                if (needText || needActiveCls || needMergedAttr || needTitle || activeCounter.dataset.r2tCounterBound !== '1') {
+                if (needText || needActiveCls || needMergedAttr || needTitle || activeCounter.dataset.hdeCounterBound !== '1') {
                     counterUpdates.push(() => {
                         if (span && needText) span.textContent = String(totalHidden);
-                        activeCounter.classList.toggle('r2t-counter-active', needWatchedTile);
-                        if (needWatchedTile) activeCounter.dataset.r2tMergedCount = '1';
-                        else delete activeCounter.dataset.r2tMergedCount;
+                        activeCounter.classList.toggle('hde-counter-active', needWatchedTile);
+                        if (needWatchedTile) activeCounter.dataset.hdeMergedCount = '1';
+                        else delete activeCounter.dataset.hdeMergedCount;
                         activeCounter.title = tooltipText;
                         bindHiddenCounterClick(activeCounter);
                     });
                 }
+                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|1|${totalHidden}`);
             } else {
                 const refVisible = cards.find(c => window.getComputedStyle(c).display !== 'none') || cards[cards.length - 1];
                 const refCover = refVisible && refVisible.querySelector('.b-content__inline_item-cover');
@@ -1562,7 +1604,7 @@
 
                 counterUpdates.push(() => {
                     const tile = document.createElement('div');
-                    tile.className = 'b-content__inline_item r4-hode-countries-couner-item r2t-hidden-counter-item r2t-counter-active';
+                    tile.className = 'b-content__inline_item r4-hode-countries-couner-item hde-hidden-counter-item hde-counter-active';
                     tile.style.width = w + 'px';
                     tile.style.height = h + 'px';
                     tile.title = tooltipText;
@@ -1571,6 +1613,7 @@
                     if (navEl) container.insertBefore(tile, navEl);
                     else container.appendChild(tile);
                 });
+                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|1|${totalHidden}`);
             }
         }
 
@@ -1599,16 +1642,16 @@
 
         const queueStatus = (el, status, catAnchor = null) => {
             if (!el) return;
-            if ((el.dataset.r2tContinueStatus || '') === status && (!catAnchor || catStatusIconMatches(catAnchor, status))) return;
+            if ((el.dataset.hdeContinueStatus || '') === status && (!catAnchor || catStatusIconMatches(catAnchor, status))) return;
             updates.push(() => {
-                el.classList.toggle('r2t-status-watched', status === 'watched');
-                el.classList.toggle('r2t-status-watching', status === 'watching' || status === 'favorite');
-                el.dataset.r2tContinueStatus = status;
+                el.classList.toggle('hde-status-watched', status === 'watched');
+                el.classList.toggle('hde-status-watching', status === 'watching' || status === 'favorite');
+                el.dataset.hdeContinueStatus = status;
                 if (catAnchor) syncCatStatusIcon(catAnchor, status);
             });
         };
 
-        for (const card of document.querySelectorAll('.b-content__inline_item:not(.r4-hode-countries-couner-item):not(.r2t-hidden-counter-item)')) {
+        for (const card of document.querySelectorAll('.b-content__inline_item:not(.r4-hode-countries-couner-item):not(.hde-hidden-counter-item)')) {
             const link = card.querySelector('.b-content__inline_item-link a[href], .b-content__inline_item-cover a[href]');
             const postId = card.getAttribute('data-id') || extractPostIdFromUrl(card.getAttribute('data-url')) || (link && extractPostIdFromUrl(link.getAttribute('href')));
             const catAnchor = card.querySelector('.b-content__inline_item-cover .cat .entity') || card.querySelector('.b-content__inline_item-cover .cat');
@@ -1641,13 +1684,13 @@
         }
 
         if (updates.length) runSafeDomUpdate(() => updates.forEach(fn => fn()));
-        syncWatchedCatalogFilter();
+        syncWatchedCatalogFilter(false);
         return true;
     }
 
     function syncContinueIndicators() {
         if (isContinuePage()) { syncContinueCacheFromCurrentPage(); return true; }
-        if (!isAnyContinueVisualEnabled()) { syncWatchedCatalogFilter(); return true; }
+        if (!isAnyContinueVisualEnabled()) { syncWatchedCatalogFilter(false); return true; }
         const userId = getCurrentUserId();
         if (!userId) return false;
 
@@ -1685,8 +1728,8 @@
         return needRender ? applyContinueIndicatorsToDom() : false;
     }
 
-    const applyContinueIndicators = (v) => setRootFeature('continueIndicators', 'custom-continue-indicators', v, (on) => { if (on && !isContinuePage()) syncContinueIndicators(); });
-    const applyContinuePosterBadges = (v) => setRootFeature('continuePosterBadges', 'custom-continue-posters', v, (on) => { if (on && !isContinuePage()) syncContinueIndicators(); });
+    const applyContinueIndicators = (v) => setRootFeature('continueIndicators', 'hde-continue-indicators', v, (on) => { if (on && !isContinuePage()) syncContinueIndicators(); });
+    const applyContinuePosterBadges = (v) => setRootFeature('continuePosterBadges', 'hde-continue-posters', v, (on) => { if (on && !isContinuePage()) syncContinueIndicators(); });
 
     function applyWatchedCatalogMode(mode) {
         settings.watchedCatalogMode = ['off', 'dim', 'hide'].includes(mode) ? mode : 'off';
@@ -1694,22 +1737,22 @@
         saveSettings(settings);
         syncWatchedCatalogRootClasses();
         const synced = (settings.watchedCatalogMode !== 'off') ? syncContinueIndicators() : false;
-        if (!synced) syncWatchedCatalogFilter();
+        if (!synced) syncWatchedCatalogFilter(true);
     }
 
     function applyWatchedFilterOnlyFeatured(enabled) {
         settings.watchedFilterOnlyFeatured = Boolean(enabled);
         watchedCatalogRuntime.tempRevealed = false;
         saveSettings(settings);
-        syncWatchedCatalogFilter();
+        syncWatchedCatalogFilter(true);
     }
 
     // =========================================================================
-    // 2.6. ТЕКСТОВЫЙ ВИД РЕЙТИНГА IMDB НА КАРТОЧКАХ (БЫСТРЫЙ ПУТЬ ПОД R4)
+    // 2.6. ТЕКСТОВЫЙ ВИД РЕЙТИНГА IMDB НА КАРТОЧКАХ
     // =========================================================================
     function findImdbRatingTargetInCard(card) {
         if (!card) return null;
-        const existing = card.querySelector('.r2t-hi-rate-row');
+        const existing = card.querySelector('.hde-hi-rate-row');
         if (existing) return { type: 'existing', el: existing };
 
         const r4Rating = card.querySelector('.b-content__inline_item-link > span.rating');
@@ -1730,7 +1773,7 @@
 
         for (let i = scopeNodes.length - 1; i >= 0; i--) {
             const el = scopeNodes[i];
-            if (!el || el.classList.contains('r2t-imdb-text') || el.classList.contains('b-content__inline_item-prem-label')) continue;
+            if (!el || el.classList.contains('hde-imdb-text') || el.classList.contains('b-content__inline_item-prem-label')) continue;
             if (el.querySelector('.b-content__inline_item-prem-label, a[href]')) continue;
 
             const cls = typeof el.className === 'string' ? el.className : '';
@@ -1780,7 +1823,7 @@
 
     function syncCardRatingsStyle(forceRestyle = false) {
         if (!settings.restyleCardRatings) return;
-        const cards = document.querySelectorAll('.b-content__inline_item:not(.r4-hode-countries-couner-item):not(.r2t-hidden-counter-item)');
+        const cards = document.querySelectorAll('.b-content__inline_item:not(.r4-hode-countries-couner-item):not(.hde-hidden-counter-item)');
         if (!cards.length) return;
 
         const fontCache = new WeakMap();
@@ -1789,7 +1832,7 @@
             let cached = fontCache.get(container);
             if (!cached) {
                 const titleLink = card.querySelector('.b-content__inline_item-link > a');
-                const metaDiv = card.querySelector('.b-content__inline_item-link > div.misc, .b-content__inline_item-link > div:not(.r2t-hi-rate-row)');
+                const metaDiv = card.querySelector('.b-content__inline_item-link > div.misc, .b-content__inline_item-link > div:not(.hde-hi-rate-row)');
                 cached = { fontFamily: '', fontSize: '', lineHeight: '' };
                 if (window.getComputedStyle) {
                     if (titleLink) cached.fontFamily = window.getComputedStyle(titleLink).fontFamily || '';
@@ -1811,12 +1854,12 @@
 
             if (target.type === 'existing') {
                 const row = target.el;
-                const badge = row.querySelector(':scope > .r2t-imdb-text');
-                if (!forceRestyle && badge && row.dataset.r2tRawRate) continue;
+                const badge = row.querySelector(':scope > .hde-imdb-text');
+                if (!forceRestyle && badge && row.dataset.hdeRawRate && row.dataset.hdeHasNum === '1') continue;
                 const clone = row.cloneNode(true);
-                clone.querySelectorAll('.r2t-imdb-text').forEach(el => el.remove());
+                clone.querySelectorAll('.hde-imdb-text').forEach(el => el.remove());
                 const rawText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!rawText) continue;
+                if (!rawText || (!forceRestyle && badge && rawText === row.dataset.hdeRawRate)) continue;
                 const typo = getCardTypography(card);
                 updates.push(() => applyImdbTextBadgeToRow(row, rawText, typo));
             } else if (target.type === 'mark') {
@@ -1825,14 +1868,14 @@
                 if (!rawText) continue;
                 const typo = getCardTypography(card);
                 updates.push(() => {
-                    row.classList.add('r2t-hi-rate-row');
+                    row.classList.add('hde-hi-rate-row');
                     applyImdbTextBadgeToRow(row, rawText, typo);
                 });
             } else if (target.type === 'wrap-br') {
                 const typo = getCardTypography(card);
                 updates.push(() => {
                     const wrap = document.createElement('span');
-                    wrap.className = 'r2t-hi-rate-row r2t-wrapped-br';
+                    wrap.className = 'hde-hi-rate-row hde-wrapped-br';
                     let cur = target.br.nextSibling;
                     target.parent.insertBefore(wrap, target.br);
                     target.br.remove();
@@ -1857,11 +1900,12 @@
         const scoreStr = numMatch ? numMatch[1].replace(',', '.') : '';
         const scoreColor = scoreStr ? getScoreColor(scoreStr, 10) : '#93a1a8';
 
-        row.dataset.r2tRawRate = rawText;
-        let badge = row.querySelector(':scope > .r2t-imdb-text');
+        row.dataset.hdeRawRate = rawText;
+        row.dataset.hdeHasNum = scoreStr ? '1' : '0';
+        let badge = row.querySelector(':scope > .hde-imdb-text');
         if (!badge) {
             badge = document.createElement('span');
-            badge.className = 'r2t-imdb-text';
+            badge.className = 'hde-imdb-text';
             row.appendChild(badge);
         }
 
@@ -1885,14 +1929,14 @@
         }
     }
 
-    const applyRestyleCardRatings = (v) => setRootFeature('restyleCardRatings', 'custom-restyle-ratings', v, (on) => { if (on) syncCardRatingsStyle(true); });
+    const applyRestyleCardRatings = (v) => setRootFeature('restyleCardRatings', 'hde-restyle-ratings', v, (on) => { if (on) syncCardRatingsStyle(true); });
 
     // =========================================================================
     // 2.7. КЭШ IMDB, СТОЛБЕЦ РЕЙТИНГА И СОРТИРОВКА ПО СТОЛБЦАМ НА /continue/
     // =========================================================================
     function getImdbCache() {
         if (!continueImdbRuntime.cache) {
-            const raw = gmGet(IMDB_CACHE_KEY, {});
+            const raw = gmGetWithMigration(IMDB_CACHE_KEY, LEGACY_IMDB_CACHE_KEY, {});
             continueImdbRuntime.cache = (raw && typeof raw === 'object') ? raw : {};
         }
         return continueImdbRuntime.cache;
@@ -2057,7 +2101,7 @@
         const now = Date.now();
         for (const row of document.querySelectorAll('.b-videosaves__list_item[id^="videosave-"]')) {
             const link = row.querySelector('.td.title a[href]');
-            const id = row.dataset.r2tImdbPostId || (link && extractPostIdFromUrl(link.getAttribute('href')));
+            const id = row.dataset.hdeImdbPostId || (link && extractPostIdFromUrl(link.getAttribute('href')));
             if (!id) continue;
             const cached = cache[id];
             const ttl = (cached && cached.score) ? IMDB_CACHE_TTL_MS : IMDB_EMPTY_TTL_MS;
@@ -2076,7 +2120,7 @@
                 if (!ent.isIntersecting) continue;
                 const row = ent.target;
                 continueImdbRuntime.io.unobserve(row);
-                const postId = row.dataset.r2tImdbPostId;
+                const postId = row.dataset.hdeImdbPostId;
                 if (postId) enqueueContinueImdbFetch(postId);
             }
         }, { rootMargin: '250px 0px' });
@@ -2085,11 +2129,11 @@
     function ensureContinueImdbCellInRow(row, isHeader = false, refreshStyles = false) {
         if (!row) return null;
         const controlsCell = row.querySelector(':scope > .controls');
-        let cell = row.querySelector(':scope > .r2t-continue-imdb');
+        let cell = row.querySelector(':scope > .hde-continue-imdb-col');
         const created = !cell;
         if (!cell) {
             cell = document.createElement('div');
-            cell.className = (isHeader ? 'th' : 'td') + ' r2t-continue-imdb' + (isHeader ? ' r2t-continue-imdb-head' : '');
+            cell.className = (isHeader ? 'th' : 'td') + ' hde-continue-imdb-col' + (isHeader ? ' hde-continue-imdb-head' : '');
             if (isHeader) cell.textContent = 'IMDB';
             if (controlsCell) controlsCell.insertAdjacentElement('afterend', cell);
             else row.appendChild(cell);
@@ -2127,13 +2171,13 @@
     function renderContinueImdbCell(cell, entry, isLoading = false) {
         if (!cell) return;
         const sig = isLoading ? 'loading' : (entry ? `${entry.score || ''}|${entry.votes || ''}` : 'empty');
-        if (cell.dataset.r2tImdbSig === sig) return;
-        cell.dataset.r2tImdbSig = sig;
+        if (cell.dataset.hdeImdbSig === sig) return;
+        cell.dataset.hdeImdbSig = sig;
 
-        let span = cell.querySelector(':scope > .r2t-continue-imdb-val');
+        let span = cell.querySelector(':scope > .hde-continue-imdb-val');
         if (!span) {
             span = document.createElement('span');
-            span.className = 'r2t-continue-imdb-val';
+            span.className = 'hde-continue-imdb-val';
             cell.textContent = '';
             cell.appendChild(span);
         }
@@ -2164,7 +2208,7 @@
         if (!isContinuePage() || !settings.continueImdbColumn || !postId) return;
         const id = String(postId);
         const entry = getImdbCache()[id] || null;
-        const rows = document.querySelectorAll(`.b-videosaves__list_item[data-r2t-imdb-post-id="${id}"]`);
+        const rows = document.querySelectorAll(`.b-videosaves__list_item[data-hde-imdb-post-id="${id}"]`);
         if (!rows.length) return;
         runSafeDomUpdate(() => {
             rows.forEach(row => {
@@ -2181,12 +2225,12 @@
         const timeM = s.match(/(\d{1,2}):(\d{2})/);
         const hh = timeM ? parseInt(timeM[1], 10) : 0;
         const mm = timeM ? parseInt(timeM[2], 10) : 0;
-        if (s.includes('сегодня')) {
+        if (s.includes('сегодня') || s.includes('сьогодні')) {
             const d = new Date();
             d.setHours(hh, mm, 0, 0);
             return d.getTime();
         }
-        if (s.includes('вчера')) {
+        if (s.includes('вчера') || s.includes('вчора')) {
             const d = new Date();
             d.setDate(d.getDate() - 1);
             d.setHours(hh, mm, 0, 0);
@@ -2200,9 +2244,9 @@
     }
 
     function getContinueRowImdbNum(row) {
-        const id = row.dataset.r2tImdbPostId || extractPostIdFromUrl(row.querySelector('.td.title a[href]')?.getAttribute('href'));
+        const id = row.dataset.hdeImdbPostId || extractPostIdFromUrl(row.querySelector('.td.title a[href]')?.getAttribute('href'));
         const cachedScore = id && getImdbCache()[id]?.score;
-        const raw = cachedScore || (row.querySelector(':scope > .r2t-continue-imdb .r2t-continue-imdb-val')?.textContent || '');
+        const raw = cachedScore || (row.querySelector(':scope > .hde-continue-imdb-col .hde-continue-imdb-val')?.textContent || '');
         const num = parseFloat(String(raw).replace(',', '.'));
         return isNaN(num) ? null : num;
     }
@@ -2227,48 +2271,48 @@
         if (!rows.length) return;
 
         rows.forEach((r, idx) => {
-            if (r.dataset.r2tOrigIdx === undefined) r.dataset.r2tOrigIdx = String(idx);
+            if (r.dataset.hdeOrigIdx === undefined) r.dataset.hdeOrigIdx = String(idx);
         });
 
         const sorted = [...rows];
         const mul = dir === 'asc' ? 1 : -1;
 
         if (!key || !dir) {
-            sorted.sort((a, b) => Number(a.dataset.r2tOrigIdx || 0) - Number(b.dataset.r2tOrigIdx || 0));
+            sorted.sort((a, b) => Number(a.dataset.hdeOrigIdx || 0) - Number(b.dataset.hdeOrigIdx || 0));
         } else if (key === 'date') {
             const tsMap = new Map(sorted.map(r => [r, parseContinueDateTs(r.querySelector('.td.date')?.textContent)]));
             sorted.sort((a, b) => {
                 const va = tsMap.get(a), vb = tsMap.get(b);
-                if (va === null && vb === null) return Number(a.dataset.r2tOrigIdx) - Number(b.dataset.r2tOrigIdx);
+                if (va === null && vb === null) return Number(a.dataset.hdeOrigIdx) - Number(b.dataset.hdeOrigIdx);
                 if (va === null) return 1;
                 if (vb === null) return -1;
                 if (va !== vb) return (va - vb) * mul;
-                return Number(a.dataset.r2tOrigIdx) - Number(b.dataset.r2tOrigIdx);
+                return Number(a.dataset.hdeOrigIdx) - Number(b.dataset.hdeOrigIdx);
             });
         } else if (key === 'title') {
             const titleMap = new Map(sorted.map(r => [r, ((r.querySelector('.td.title a') || r.querySelector('.td.title'))?.textContent || '').trim()]));
             sorted.sort((a, b) => {
                 const cmp = titleMap.get(a).localeCompare(titleMap.get(b), 'ru', { numeric: true, sensitivity: 'base' });
-                return cmp !== 0 ? cmp * mul : Number(a.dataset.r2tOrigIdx) - Number(b.dataset.r2tOrigIdx);
+                return cmp !== 0 ? cmp * mul : Number(a.dataset.hdeOrigIdx) - Number(b.dataset.hdeOrigIdx);
             });
         } else if (key === 'imdb') {
             const scoreMap = new Map(sorted.map(r => [r, getContinueRowImdbNum(r)]));
             sorted.sort((a, b) => {
                 const va = scoreMap.get(a), vb = scoreMap.get(b);
-                if (va === null && vb === null) return Number(a.dataset.r2tOrigIdx) - Number(b.dataset.r2tOrigIdx);
+                if (va === null && vb === null) return Number(a.dataset.hdeOrigIdx) - Number(b.dataset.hdeOrigIdx);
                 if (va === null) return 1;
                 if (vb === null) return -1;
                 if (va !== vb) return (va - vb) * mul;
-                return Number(a.dataset.r2tOrigIdx) - Number(b.dataset.r2tOrigIdx);
+                return Number(a.dataset.hdeOrigIdx) - Number(b.dataset.hdeOrigIdx);
             });
         }
 
         runSafeDomUpdate(() => {
             for (const hr of headRows) {
-                hr.querySelectorAll(':scope > .th.r2t-sortable-th').forEach(th => {
-                    const active = key && th.dataset.r2tSort === key;
-                    th.classList.toggle('r2t-sort-asc', Boolean(active && dir === 'asc'));
-                    th.classList.toggle('r2t-sort-desc', Boolean(active && dir === 'desc'));
+                hr.querySelectorAll(':scope > .th.hde-sortable-th').forEach(th => {
+                    const active = key && th.dataset.hdeSort === key;
+                    th.classList.toggle('hde-sort-asc', Boolean(active && dir === 'asc'));
+                    th.classList.toggle('hde-sort-desc', Boolean(active && dir === 'desc'));
                 });
             }
             const anchor = headRows.length ? headRows[headRows.length - 1] : null;
@@ -2287,9 +2331,9 @@
         const updates = [];
         let rowIdx = 0;
         for (const r of list.querySelectorAll(':scope > .b-videosaves__list_item[id^="videosave-"]')) {
-            if (r.dataset.r2tOrigIdx === undefined) {
+            if (r.dataset.hdeOrigIdx === undefined) {
                 const i = rowIdx;
-                updates.push(() => { r.dataset.r2tOrigIdx = String(i); });
+                updates.push(() => { r.dataset.hdeOrigIdx = String(i); });
             }
             rowIdx++;
         }
@@ -2299,21 +2343,21 @@
             const defs = [
                 [':scope > .th.date', 'date', 'Сортировать по дате'],
                 [':scope > .th.title', 'title', 'Сортировать по названию'],
-                [':scope > .th.r2t-continue-imdb', 'imdb', 'Сортировать по рейтингу IMDb']
+                [':scope > .th.hde-continue-imdb-col', 'imdb', 'Сортировать по рейтингу IMDb']
             ];
             for (const [sel, sortKey, titleTxt] of defs) {
                 const th = headRow.querySelector(sel);
                 if (!th) continue;
                 const want = Boolean(settings.continueSortEnabled && (sortKey !== 'imdb' || settings.continueImdbColumn));
-                if (th.classList.contains('r2t-sortable-th') !== want || (want && th.dataset.r2tSort !== sortKey)) {
+                if (th.classList.contains('hde-sortable-th') !== want || (want && th.dataset.hdeSort !== sortKey)) {
                     updates.push(() => {
-                        th.classList.toggle('r2t-sortable-th', want);
+                        th.classList.toggle('hde-sortable-th', want);
                         if (want) {
-                            th.dataset.r2tSort = sortKey;
+                            th.dataset.hdeSort = sortKey;
                             th.title = titleTxt;
                         } else {
-                            delete th.dataset.r2tSort;
-                            th.classList.remove('r2t-sort-asc', 'r2t-sort-desc');
+                            delete th.dataset.hdeSort;
+                            th.classList.remove('hde-sort-asc', 'hde-sort-desc');
                             if (th.title === titleTxt) th.removeAttribute('title');
                         }
                     });
@@ -2326,9 +2370,9 @@
             continueSortRuntime.boundList = list;
             list.addEventListener('click', (e) => {
                 if (!settings.continueSortEnabled) return;
-                const th = e.target?.closest?.('.th.r2t-sortable-th');
+                const th = e.target?.closest?.('.th.hde-sortable-th');
                 if (!th || !list.contains(th)) return;
-                const key = th.dataset.r2tSort;
+                const key = th.dataset.hdeSort;
                 if (!key || (key === 'imdb' && !settings.continueImdbColumn)) return;
 
                 const defaultDir = key === 'title' ? 'asc' : 'desc';
@@ -2363,7 +2407,7 @@
 
             for (const headRow of list.querySelectorAll(':scope > .b-videosaves__list_item:not([id^="videosave-"])')) {
                 if (!headRow.querySelector(':scope > .th')) continue;
-                if (refreshStyles || !headRow.querySelector(':scope > .r2t-continue-imdb')) {
+                if (refreshStyles || !headRow.querySelector(':scope > .hde-continue-imdb-col')) {
                     updates.push(() => ensureContinueImdbCellInRow(headRow, true, refreshStyles));
                 }
             }
@@ -2384,19 +2428,19 @@
                 }
                 const ttl = (cached && cached.score) ? IMDB_CACHE_TTL_MS : IMDB_EMPTY_TTL_MS;
                 const isFresh = Boolean(cached && (now - (cached.ts || 0) < ttl));
-                const existingCell = row.querySelector(':scope > .r2t-continue-imdb');
+                const existingCell = row.querySelector(':scope > .hde-continue-imdb-col');
 
-                if (refreshStyles || !existingCell || row.dataset.r2tImdbPostId !== id || (cached && existingCell.dataset.r2tImdbSig === 'loading')) {
+                if (refreshStyles || !existingCell || row.dataset.hdeImdbPostId !== id || (cached && existingCell.dataset.hdeImdbSig === 'loading')) {
                     updates.push(() => {
-                        row.dataset.r2tImdbPostId = id;
+                        row.dataset.hdeImdbPostId = id;
                         const cell = ensureContinueImdbCellInRow(row, false, refreshStyles);
                         renderContinueImdbCell(cell, cached, !cached);
                     });
                 }
 
-                if (!isFresh && row.dataset.r2tImdbObserved !== id) {
-                    row.dataset.r2tImdbObserved = id;
-                    row.dataset.r2tImdbPostId = id;
+                if (!isFresh && row.dataset.hdeImdbObserved !== id) {
+                    row.dataset.hdeImdbObserved = id;
+                    row.dataset.hdeImdbPostId = id;
                     toObserve.push(row);
                 }
             }
@@ -2404,13 +2448,13 @@
             if (updates.length) runSafeDomUpdate(() => updates.forEach(fn => fn()));
             if (toObserve.length) {
                 if (continueImdbRuntime.io) toObserve.forEach(row => continueImdbRuntime.io.observe(row));
-                else toObserve.forEach(row => enqueueContinueImdbFetch(row.dataset.r2tImdbPostId));
+                else toObserve.forEach(row => enqueueContinueImdbFetch(row.dataset.hdeImdbPostId));
             }
         }
         syncContinueSorting();
     }
 
-    const applyContinueImdbColumn = (v) => setRootFeature('continueImdbColumn', 'custom-continue-imdb', v, (on) => {
+    const applyContinueImdbColumn = (v) => setRootFeature('continueImdbColumn', 'hde-continue-imdb', v, (on) => {
         if (!on && continueSortRuntime.key === 'imdb') {
             continueSortRuntime.key = null;
             continueSortRuntime.dir = null;
@@ -2419,7 +2463,7 @@
         syncContinueImdbColumn(true);
     });
 
-    const applyContinueSortEnabled = (v) => setRootFeature('continueSortEnabled', 'custom-continue-sort', v, (on) => {
+    const applyContinueSortEnabled = (v) => setRootFeature('continueSortEnabled', 'hde-continue-sort', v, (on) => {
         if (!on) {
             continueSortRuntime.key = null;
             continueSortRuntime.dir = null;
@@ -2445,7 +2489,7 @@
             const rawText = (ratingEl.textContent || '').trim();
             const numMatch = rawText.match(/(\d{1,2}(?:[.,]\d{1,2})?)/);
             const scoreStr = numMatch ? numMatch[1].replace(',', '.') : '';
-            if (!scoreStr || (!forceRestyle && ratingEl.dataset.r2tFrScore === scoreStr)) continue;
+            if (!scoreStr || (!forceRestyle && ratingEl.dataset.hdeFrScore === scoreStr)) continue;
 
             if (!sharedTitleCs && window.getComputedStyle) {
                 const titleEl = row.querySelector('.td.title a') || row.querySelector('.td.title');
@@ -2457,18 +2501,18 @@
             const lineHeight = (sharedTitleCs?.lineHeight && sharedTitleCs.lineHeight !== 'normal') ? sharedTitleCs.lineHeight : '';
 
             updates.push(() => {
-                ratingEl.dataset.r2tFrScore = scoreStr;
-                if (color) setStyleIfChanged(ratingEl, '--r2t-fr-color', color);
-                if (fontFamily) setStyleIfChanged(ratingEl, '--r2t-fr-font-family', fontFamily);
-                if (fontSize) setStyleIfChanged(ratingEl, '--r2t-fr-font-size', fontSize);
-                if (lineHeight) setStyleIfChanged(ratingEl, '--r2t-fr-line-height', lineHeight);
+                ratingEl.dataset.hdeFrScore = scoreStr;
+                if (color) setStyleIfChanged(ratingEl, '--hde-fr-color', color);
+                if (fontFamily) setStyleIfChanged(ratingEl, '--hde-fr-font-family', fontFamily);
+                if (fontSize) setStyleIfChanged(ratingEl, '--hde-fr-font-size', fontSize);
+                if (lineHeight) setStyleIfChanged(ratingEl, '--hde-fr-line-height', lineHeight);
             });
         }
 
         if (updates.length) runSafeDomUpdate(() => updates.forEach(fn => fn()));
     }
 
-    const applyRestyleFranchiseRatings = (v) => setRootFeature('restyleFranchiseRatings', 'custom-restyle-franchise-ratings', v, (on) => {
+    const applyRestyleFranchiseRatings = (v) => setRootFeature('restyleFranchiseRatings', 'hde-restyle-franchise-ratings', v, (on) => {
         if (on) syncFranchiseRatingsStyle(true);
     });
 
@@ -2476,8 +2520,8 @@
     // 3–6. ШАПКА, ЛОГОТИП, КНОПКА НАСТРОЕК, ТЁМНАЯ ТЕМА И «ПОПУЛЯРНЫЕ»
     // =========================================================================
     function syncHeaderSpacer() {
-        const fixedWrap = document.getElementById('custom-header-fixed');
-        const spacer = document.getElementById('custom-header-spacer');
+        const fixedWrap = document.getElementById('hde-header-fixed');
+        const spacer = document.getElementById('hde-header-spacer');
         const topHead = document.getElementById('top-head');
         if (!fixedWrap || !spacer) return;
 
@@ -2497,7 +2541,7 @@
             if (bgChg) fixedWrap.style.backgroundColor = targetBg;
             if (hChg) {
                 spacer.style.height = targetHeight;
-                if (wrapH > 0) setStyleIfChanged(document.documentElement, '--r2t-header-h', wrapH + 'px');
+                if (wrapH > 0) setStyleIfChanged(document.documentElement, '--hde-header-h', wrapH + 'px');
             }
         });
     }
@@ -2505,14 +2549,14 @@
     function installUnifiedHeader() {
         const topHead = document.getElementById('top-head'), topNav = document.getElementById('top-nav');
         if (!topHead || !topNav) return;
-        let fixedWrap = document.getElementById('custom-header-fixed');
+        let fixedWrap = document.getElementById('hde-header-fixed');
         if (!fixedWrap) {
             runSafeDomUpdate(() => {
                 const parent = topHead.parentNode;
                 fixedWrap = document.createElement('div');
-                fixedWrap.id = 'custom-header-fixed';
+                fixedWrap.id = 'hde-header-fixed';
                 const spacer = document.createElement('div');
-                spacer.id = 'custom-header-spacer';
+                spacer.id = 'hde-header-spacer';
                 parent.insertBefore(fixedWrap, topHead);
                 fixedWrap.append(topHead, topNav);
                 parent.insertBefore(spacer, fixedWrap.nextSibling);
@@ -2525,16 +2569,16 @@
         }
     }
 
-    const applyFixedHeader = (v) => setRootFeature('fixedHeader', 'custom-fixed-header', v, () => { installUnifiedHeader(); syncHeaderSpacer(); });
-    const applyLogoLeft = (v) => setRootFeature('logoLeft', 'custom-logo-left', v, syncHeaderSpacer);
+    const applyFixedHeader = (v) => setRootFeature('fixedHeader', 'hde-fixed-header', v, () => { installUnifiedHeader(); syncHeaderSpacer(); });
+    const applyLogoLeft = (v) => setRootFeature('logoLeft', 'hde-logo-left', v, syncHeaderSpacer);
 
     function moveSettingsButtonToThemeSlot() {
         const settingsBtn = document.querySelector('#top-head .r4-settings');
         const themeSwitcher = document.querySelector('#top-head .b-theme__switcher');
         if (!settingsBtn || !themeSwitcher || !themeSwitcher.parentNode) return;
-        if (settingsBtn.previousElementSibling !== themeSwitcher || !settingsBtn.classList.contains('custom-moved-settings')) {
+        if (settingsBtn.previousElementSibling !== themeSwitcher || !settingsBtn.classList.contains('hde-moved-settings')) {
             runSafeDomUpdate(() => {
-                settingsBtn.classList.add('custom-moved-settings');
+                settingsBtn.classList.add('hde-moved-settings');
                 themeSwitcher.insertAdjacentElement('afterend', settingsBtn);
             });
         }
@@ -2552,7 +2596,7 @@
     }
 
     function syncPopularLinksLayout() {
-        const box = document.getElementById('custom-tophead-popular');
+        const box = document.getElementById('hde-tophead-popular');
         const contwatchEl = document.querySelector('#top-head .b-tophead__contwatch');
         const favsEl = document.querySelector('#top-head .b-tophead__favs');
         const refEl = contwatchEl || favsEl || document.querySelector('#top-head .b-tophead__profile');
@@ -2585,7 +2629,7 @@
     }
 
     function installPopularLinks() {
-        if (document.getElementById('custom-tophead-popular')) return;
+        if (document.getElementById('hde-tophead-popular')) return;
         const rightBox = document.querySelector('#top-head .b-tophead-right');
         const refEl = document.querySelector('#top-head .b-tophead__contwatch, #top-head .b-tophead__favs, #top-head .b-tophead__profile');
         const fallback = document.querySelector('#top-head .b-tophead');
@@ -2593,8 +2637,8 @@
 
         runSafeDomUpdate(() => {
             const box = document.createElement('div');
-            box.id = 'custom-tophead-popular';
-            box.className = 'custom-tophead-popular';
+            box.id = 'hde-tophead-popular';
+            box.className = 'hde-tophead-popular';
             box.innerHTML = 'Популярные <a href="/?filter=watching&genre=1">фильмы</a>, <a href="/?filter=watching&genre=2">сериалы</a>, <a href="/?filter=watching&genre=3">мультфильмы</a>';
             if (rightBox && refEl) rightBox.insertBefore(box, refEl);
             else if (fallback) fallback.appendChild(box);
@@ -2602,37 +2646,37 @@
         syncPopularLinksLayout();
     }
 
-    const applyPopularLinks = (v) => setRootFeature('popularLinks', 'custom-popular-links', v, () => { installPopularLinks(); syncPopularLinksLayout(); });
+    const applyPopularLinks = (v) => setRootFeature('popularLinks', 'hde-popular-links', v, () => { installPopularLinks(); syncPopularLinksLayout(); });
 
     // =========================================================================
     // 7. КНОПКИ «ИСТОРИЯ ПРОСМОТРА» И «ПОСМОТРЕТЬ ПОЗЖЕ», ЗАКЛАДКИ, КОПИРОВАНИЕ
     // =========================================================================
     function clearCopyFeedback(el) {
         if (!el) return;
-        if (el._r2tCopyTimer) {
-            clearTimeout(el._r2tCopyTimer);
-            el._r2tCopyTimer = null;
+        if (el._hdeCopyTimer) {
+            clearTimeout(el._hdeCopyTimer);
+            el._hdeCopyTimer = null;
         }
-        if (el.classList.contains('r2t-copy-feedback') || el.dataset.r2tCopied !== undefined) {
+        if (el.classList.contains('hde-copy-feedback') || el.dataset.hdeCopied !== undefined) {
             runSafeDomUpdate(() => {
-                el.classList.remove('r2t-copy-feedback');
-                delete el.dataset.r2tCopied;
+                el.classList.remove('hde-copy-feedback');
+                delete el.dataset.hdeCopied;
             });
         }
     }
 
     function showCopyFeedback(el, label = '✓ Ссылка скопирована') {
         if (!el) return;
-        if (el._r2tCopyTimer) clearTimeout(el._r2tCopyTimer);
+        if (el._hdeCopyTimer) clearTimeout(el._hdeCopyTimer);
         runSafeDomUpdate(() => {
-            el.dataset.r2tCopied = label;
-            el.classList.add('r2t-copy-feedback');
+            el.dataset.hdeCopied = label;
+            el.classList.add('hde-copy-feedback');
         });
-        el._r2tCopyTimer = setTimeout(() => {
-            el._r2tCopyTimer = null;
+        el._hdeCopyTimer = setTimeout(() => {
+            el._hdeCopyTimer = null;
             runSafeDomUpdate(() => {
-                el.classList.remove('r2t-copy-feedback');
-                delete el.dataset.r2tCopied;
+                el.classList.remove('hde-copy-feedback');
+                delete el.dataset.hdeCopied;
             });
         }, 1800);
     }
@@ -2645,18 +2689,18 @@
         if (h1) {
             if (!settings.copyTitleLink) {
                 clearCopyFeedback(h1);
-                if (h1.dataset.r2tOrigH1 && h1.querySelector('a.r2t-title-copy-link')) {
-                    runSafeDomUpdate(() => { h1.textContent = h1.dataset.r2tOrigH1; });
+                if (h1.dataset.hdeOrigH1 && h1.querySelector('a.hde-title-copy-link')) {
+                    runSafeDomUpdate(() => { h1.textContent = h1.dataset.hdeOrigH1; });
                 }
             } else {
-                const existingLink = h1.querySelector(':scope > a.r2t-title-copy-link');
+                const existingLink = h1.querySelector(':scope > a.hde-title-copy-link');
                 if (!existingLink) {
-                    const rawTitle = (h1.dataset.r2tOrigH1 || h1.textContent || '').trim();
+                    const rawTitle = (h1.dataset.hdeOrigH1 || h1.textContent || '').trim();
                     if (rawTitle) {
                         runSafeDomUpdate(() => {
-                            h1.dataset.r2tOrigH1 = rawTitle;
+                            h1.dataset.hdeOrigH1 = rawTitle;
                             const a = document.createElement('a');
-                            a.className = 'r2t-title-copy-link';
+                            a.className = 'hde-title-copy-link';
                             a.href = location.href;
                             a.title = 'Клик — скопировать ссылку на страницу';
                             a.textContent = rawTitle;
@@ -2686,21 +2730,21 @@
         if (origEl) {
             if (!settings.copyOrigTitle) {
                 clearCopyFeedback(origEl);
-                if (origEl.classList.contains('r2t-orig-copyable')) {
+                if (origEl.classList.contains('hde-orig-copyable')) {
                     runSafeDomUpdate(() => {
-                        origEl.classList.remove('r2t-orig-copyable');
+                        origEl.classList.remove('hde-orig-copyable');
                         if (origEl.title === 'Клик — скопировать оригинальное название') origEl.removeAttribute('title');
                     });
                 }
             } else {
-                if (!origEl.classList.contains('r2t-orig-copyable')) {
+                if (!origEl.classList.contains('hde-orig-copyable')) {
                     runSafeDomUpdate(() => {
-                        origEl.classList.add('r2t-orig-copyable');
+                        origEl.classList.add('hde-orig-copyable');
                         origEl.title = 'Клик — скопировать оригинальное название';
                     });
                 }
-                if (!origEl.dataset.r2tOrigBound) {
-                    origEl.dataset.r2tOrigBound = '1';
+                if (!origEl.dataset.hdeOrigBound) {
+                    origEl.dataset.hdeOrigBound = '1';
                     origEl.addEventListener('click', () => {
                         if (!settings.copyOrigTitle) return;
                         if (window.getSelection && window.getSelection().toString().trim()) return;
@@ -2719,8 +2763,8 @@
         }
     }
 
-    const applyCopyTitleLink = (v) => setRootFeature('copyTitleLink', 'custom-copy-title-link', v, installTitleCopyLink);
-    const applyCopyOrigTitle = (v) => setRootFeature('copyOrigTitle', 'custom-copy-orig-title', v, installTitleCopyLink);
+    const applyCopyTitleLink = (v) => setRootFeature('copyTitleLink', 'hde-copy-title-link', v, installTitleCopyLink);
+    const applyCopyOrigTitle = (v) => setRootFeature('copyOrigTitle', 'hde-copy-orig-title', v, installTitleCopyLink);
 
     function normalizeFavoriteButtonText() {
         if (!isWatchPage()) return;
@@ -2738,12 +2782,12 @@
         const effectiveText = nextText || rawText;
         const isSaved = favBtn.classList.contains('btn-primary') || /^В закладках\s*\(\d+\)/i.test(effectiveText);
         const textChanged = Boolean(nextText && rawText !== nextText);
-        const classChanged = favBtn.classList.contains('custom-fav-saved') !== isSaved;
+        const classChanged = favBtn.classList.contains('hde-fav-saved') !== isSaved;
 
         if (textChanged || classChanged) {
             runSafeDomUpdate(() => {
                 if (textChanged) favBtn.textContent = nextText;
-                favBtn.classList.toggle('custom-fav-saved', isSaved);
+                favBtn.classList.toggle('hde-fav-saved', isSaved);
             });
         }
 
@@ -2761,7 +2805,7 @@
     }
 
     function syncWatchHistoryButtonState() {
-        const btn = watchHistoryRuntime.btn || document.getElementById('r2t-watch-history-btn');
+        const btn = watchHistoryRuntime.btn || document.getElementById('hde-watch-history-btn');
         if (!btn) return;
         watchHistoryRuntime.btn = btn;
         const active = Boolean(settings.watchHistoryRecording);
@@ -2783,7 +2827,7 @@
         installRezkaHistoryInterceptor();
         if (!settings.watchHistoryBtnEnabled) return;
 
-        const existingBtn = document.getElementById('r2t-watch-history-btn');
+        const existingBtn = document.getElementById('hde-watch-history-btn');
         if (existingBtn) {
             watchHistoryRuntime.btn = existingBtn;
             syncWatchHistoryButtonState();
@@ -2794,13 +2838,13 @@
         if (!row) return;
 
         const td = document.createElement('td');
-        td.className = 'r2t-actions-history-cell';
+        td.className = 'hde-actions-history-cell';
         const holder = document.createElement('div');
         holder.className = 'b-sideactions__history';
         const btn = document.createElement('button');
-        btn.id = 'r2t-watch-history-btn';
+        btn.id = 'hde-watch-history-btn';
         btn.type = 'button';
-        btn.className = 'btn btn-helper r2t-watch-history-btn';
+        btn.className = 'btn btn-helper hde-watch-history-btn';
         btn.textContent = 'История просмотра';
 
         btn.addEventListener('click', () => {
@@ -2811,7 +2855,7 @@
         td.appendChild(holder);
         watchHistoryRuntime.btn = btn;
 
-        const laterCell = row.querySelector('.r2t-actions-later-cell');
+        const laterCell = row.querySelector('.hde-actions-later-cell');
         runSafeDomUpdate(() => {
             if (laterCell) row.insertBefore(td, laterCell);
             else row.appendChild(td);
@@ -2819,7 +2863,7 @@
         syncWatchHistoryButtonState();
     }
 
-    const applyWatchHistoryBtnEnabled = (v) => setRootFeature('watchHistoryBtnEnabled', 'custom-watch-history', v, (on) => {
+    const applyWatchHistoryBtnEnabled = (v) => setRootFeature('watchHistoryBtnEnabled', 'hde-watch-history', v, (on) => {
         if (on) installWatchHistoryAction();
     });
 
@@ -2847,7 +2891,7 @@
     }
 
     function pickSafeDefaultTranslatorId(base) {
-        const activeTr = document.querySelector('.b-translator__item.active:not(.r2t-translator-item)[data-translator_id]');
+        const activeTr = document.querySelector('.b-translator__item.active:not(.hde-translator-item)[data-translator_id]');
         if (activeTr && activeTr.getAttribute('data-translator_id')) {
             return activeTr.getAttribute('data-translator_id');
         }
@@ -2858,7 +2902,7 @@
             return String(base.defaultTranslatorId);
         }
         const nativeItems = Array.from(document.querySelectorAll('.b-translator__item[data-translator_id]'))
-            .filter(el => el.id !== 'r2t-translator-tapeop');
+            .filter(el => el.id !== 'hde-translator-tapeop');
         const ruNonSub = nativeItems.find(el => {
             const lbl = (el.getAttribute('title') || el.textContent || '').trim();
             const isUa = /(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(lbl) || Boolean(el.querySelector('img[src*="ua"]'));
@@ -2931,7 +2975,7 @@
     function installWatchLaterAction() {
         if (!isWatchPage() || document.readyState === 'loading') return;
         normalizeFavoriteButtonText();
-        if (!settings.watchLaterEnabled || document.getElementById('r2t-watch-later-btn')) return;
+        if (!settings.watchLaterEnabled || document.getElementById('hde-watch-later-btn')) return;
 
         const row = document.querySelector('table.b-post__actions tr');
         if (!row) return;
@@ -2941,13 +2985,13 @@
         const state = { step: 0, rowId: null, busy: false, errorTimer: null };
 
         const td = document.createElement('td');
-        td.className = 'r2t-actions-later-cell';
+        td.className = 'hde-actions-later-cell';
         const holder = document.createElement('div');
         holder.className = 'b-sideactions__later';
         const btn = document.createElement('button');
-        btn.id = 'r2t-watch-later-btn';
+        btn.id = 'hde-watch-later-btn';
         btn.type = 'button';
-        btn.className = 'btn btn-helper r2t-watch-later-btn';
+        btn.className = 'btn btn-helper hde-watch-later-btn';
         btn.textContent = 'Посмотреть позже';
         btn.title = 'Нажмите, чтобы добавить в список «Досмотреть» (/continue/)';
 
@@ -3043,7 +3087,7 @@
 
                 // Разрешаем ручное добавление через кнопку «Посмотреть позже» даже при выключенной автозаписи истории
                 let reqPromise;
-                document.documentElement.dataset.r2tManualSave = '1';
+                document.documentElement.dataset.hdeManualSave = '1';
                 try {
                     reqPromise = fetch('/ajax/send_save/', {
                         method: 'POST', credentials: 'same-origin',
@@ -3051,7 +3095,7 @@
                         body
                     });
                 } finally {
-                    delete document.documentElement.dataset.r2tManualSave;
+                    delete document.documentElement.dataset.hdeManualSave;
                 }
 
                 reqPromise
@@ -3096,10 +3140,10 @@
         runSafeDomUpdate(() => row.appendChild(td));
     }
 
-    const applyWatchLaterEnabled = (v) => setRootFeature('watchLaterEnabled', 'custom-watch-later', v, (on) => { if (on) installWatchLaterAction(); });
+    const applyWatchLaterEnabled = (v) => setRootFeature('watchLaterEnabled', 'hde-watch-later', v, (on) => { if (on) installWatchLaterAction(); });
 
     // =========================================================================
-    // 8. ПАРСИНГ МЕТАДАННЫХ REZKA + ЗАЩИТА ОТ ОМОНИМОВ + WIKIDATA (R2T 4.3)
+    // 8. ПАРСИНГ МЕТАДАННЫХ REZKA + ЗАЩИТА ОТ ОМОНИМОВ + WIKIDATA
     // =========================================================================
     function pruneObjectCache(cache, maxSize = 500, keepSize = 400) {
         const keys = Object.keys(cache);
@@ -3146,7 +3190,7 @@
         const isUpcomingTrailer = !document.getElementById('cdnplayer') && Boolean(document.querySelector('.b-post__go_status, .b-post__wait_status, #ownplayer'));
 
         const h1El = document.querySelector('.b-post__title h1, h1[itemprop="name"], h1');
-        const rawH1 = ((h1El && (h1El.dataset.r2tOrigH1 || h1El.textContent)) || '').trim();
+        const rawH1 = ((h1El && (h1El.dataset.hdeOrigH1 || h1El.textContent)) || '').trim();
         let rawOg = ((document.querySelector('meta[property="og:title"]') || {}).getAttribute?.('content') || '').trim();
         let ogYear = null;
         if (rawOg) {
@@ -3336,7 +3380,7 @@
 
     function enrichViaWikidata(movie) {
         const cacheKey = `${movie.imdb || ''}|${movie.kinopoisk || ''}|${movie.cleanTitle || ''}|${movie.primaryYear || ''}`;
-        const cache = gmGet(WD_CACHE_KEY, {});
+        const cache = gmGetWithMigration(WD_CACHE_KEY, LEGACY_WD_CACHE_KEY, {});
         const now = Date.now();
         for (const k in cache) if (now - (cache[k].ts || 0) > 7 * 86400000) delete cache[k];
         if (cache[cacheKey] && cache[cacheKey].data) {
@@ -3460,7 +3504,7 @@
     function formatNativeRates(ratesCell, enabled) {
         if (!ratesCell) return;
         const target = enabled ? '1' : '0';
-        if (ratesCell.dataset.r2tRatesState === target) return;
+        if (ratesCell.dataset.hdeRatesState === target) return;
         const imdbEl = ratesCell.querySelector('.b-post__info_rates.imdb');
         const kpEl = ratesCell.querySelector('.b-post__info_rates.kp');
 
@@ -3477,26 +3521,26 @@
                 if (enabled) { const c = getScoreColor(bold.textContent, 10); if (c) bold.style.setProperty('color', c, 'important'); }
                 else bold.style.removeProperty('color');
             }
-            ratesCell.dataset.r2tRatesState = target;
+            ratesCell.dataset.hdeRatesState = target;
         });
     }
 
     function getNativeRatesCell() {
-        const r = document.querySelector('.b-post__info_rates:not(.r2t-rt)');
+        const r = document.querySelector('.b-post__info_rates:not(.hde-rt)');
         return r ? r.parentNode : null;
     }
 
     function ensureRtHolder() {
-        const existing = document.getElementById('r2t-rt-holder');
+        const existing = document.getElementById('hde-rt-holder');
         if (existing) return existing;
         let cell = getNativeRatesCell();
         if (!cell) {
-            let row = document.getElementById('r2t-custom-rates-row');
+            let row = document.getElementById('hde-custom-rates-row');
             if (!row) {
                 const tbl = document.querySelector('table.b-post__info tbody, table.b-post__info');
                 if (!tbl) return null;
                 row = document.createElement('tr');
-                row.id = 'r2t-custom-rates-row';
+                row.id = 'hde-custom-rates-row';
                 row.innerHTML = '<td class="l"><h2>Рейтинги</h2>:</td><td></td>';
                 runSafeDomUpdate(() => tbl.insertBefore(row, tbl.firstChild));
             }
@@ -3504,7 +3548,7 @@
         }
         if (!cell) return null;
         const holder = document.createElement('div');
-        holder.id = 'r2t-rt-holder';
+        holder.id = 'hde-rt-holder';
         runSafeDomUpdate(() => cell.insertBefore(holder, cell.firstChild));
         return holder;
     }
@@ -3518,7 +3562,7 @@
             const num = hasScoreValue(rawScore) ? String(rawScore).replace(/%+$/, '').trim() : null;
             const c = hasScoreValue(num) ? getScoreColor(num, 100) : '';
             const cnt = formatRtCount(rawCount);
-            return `<span class="b-post__info_rates r2t-rt"><a href="${safeUrl}" target="_blank" rel="nofollow noopener">${escapeHtml(label)}</a>: <span class="bold"${c ? ` style="color:${c} !important;"` : ''}>${hasScoreValue(num) ? `${escapeHtml(num)}%` : '—'}</span>${cnt ? ` <i>(${escapeHtml(cnt)})</i>` : ''}</span>`;
+            return `<span class="b-post__info_rates hde-rt"><a href="${safeUrl}" target="_blank" rel="nofollow noopener">${escapeHtml(label)}</a>: <span class="bold"${c ? ` style="color:${c} !important;"` : ''}>${hasScoreValue(num) ? `${escapeHtml(num)}%` : '—'}</span>${cnt ? ` <i>(${escapeHtml(cnt)})</i>` : ''}</span>`;
         };
         runSafeDomUpdate(() => {
             holder.innerHTML = rowHtml('Popcornmeter', data.popcornmeter, data.popcornmeterCount) + rowHtml('Tomatometer', data.tomatometer, data.tomatometerCount);
@@ -3693,12 +3737,12 @@
         if (!settings.rtRatingsEnabled) return;
 
         if (rtRuntime.data) {
-            const holder = document.getElementById('r2t-rt-holder');
-            if (!holder || !holder.querySelector('.r2t-rt')) renderRtScores(rtRuntime.data);
+            const holder = document.getElementById('hde-rt-holder');
+            if (!holder || !holder.querySelector('.hde-rt')) renderRtScores(rtRuntime.data);
             return;
         }
 
-        if (cell && !document.getElementById('r2t-rt-holder')) ensureRtHolder();
+        if (cell && !document.getElementById('hde-rt-holder')) ensureRtHolder();
         if (rtRuntime.state === 'loading' || rtRuntime.state === 'done') return;
 
         const base = getBaseMedia();
@@ -3723,7 +3767,7 @@
         getVerifiedMediaPromise().then(async (movie) => {
             if (!movie) { rtRuntime.state = 'idle'; return; }
             const cacheKey = `${movie.imdb || movie.kinopoisk || movie.cleanTitle || ''}_${movie.primaryYear || ''}`;
-            const cache = gmGet(RT_CACHE_KEY, {});
+            const cache = gmGetWithMigration(RT_CACHE_KEY, LEGACY_RT_CACHE_KEY, {});
             const now = Date.now();
             for (const k in cache) if (now - (cache[k].ts || 0) > 86400000) delete cache[k];
             if (cache[cacheKey] && (hasScoreValue(cache[cacheKey].tomatometer) || hasScoreValue(cache[cacheKey].popcornmeter))) {
@@ -3750,10 +3794,10 @@
         }).catch(() => scheduleRtRetry(true));
     }
 
-    const applyRtRatingsEnabled = (v) => setRootFeature('rtRatingsEnabled', 'custom-rt-enabled', v, installRottenTomatoesRatings);
+    const applyRtRatingsEnabled = (v) => setRootFeature('rtRatingsEnabled', 'hde-rt-enabled', v, installRottenTomatoesRatings);
 
     // =========================================================================
-    // 10. ПЛЕЕР TAPEOP, АВТОСОХРАНЕНИЕ В /continue/ И ТОЧНЫЙ МАТЧЕР ОЗВУЧЕК
+    // 10. ПЛЕЕР TAPEOP, АВТОСОХРАНЕНИЕ В /continue/ И МАТЧЕР ОЗВУЧЕК
     // =========================================================================
     const STUDIO_ALIASES = [
         [/(?<![а-яёіїєґa-z0-9])(?:rhs|ред\s*хед(?:\s*саунд)?|red\s*head\s*sound)(?![а-яёіїєґa-z0-9])/gi, 'red head sound'],
@@ -3826,7 +3870,7 @@
         const inStudioStr = inStudio.join(' ');
 
         const items = Array.from(document.querySelectorAll('#translators-list .b-translator__item[data-translator_id], .b-translators__list .b-translator__item[data-translator_id]'))
-            .filter(el => el.id !== 'r2t-translator-tapeop');
+            .filter(el => el.id !== 'hde-translator-tapeop');
         if (!items.length) return null;
 
         let bestMatch = null;
@@ -3916,14 +3960,14 @@
         const season = base.isSeries ? (p.season || 1) : 0;
         const episode = base.isSeries ? (p.episode || 1) : 0;
 
-        // Не сбрасываем статус «Просмотрено» (зелёный) при повторном открытии фильма или той же серии
+        // Не сбрасываем статус «Просмотрено» (зелёный) при пересмотре фильма или старых серий
         const existingEntry = continueRuntime.map?.[String(p.post_id)];
         if (existingEntry && existingEntry.isWatched) {
-            const isNewSeriesEpisode = base.isSeries && (
-                (existingEntry.season > 0 && season !== existingEntry.season) ||
-                (existingEntry.episode > 0 && episode !== existingEntry.episode)
+            const isForwardEpisode = base.isSeries && (
+                (existingEntry.season > 0 && season > existingEntry.season) ||
+                (existingEntry.season > 0 && season === existingEntry.season && existingEntry.episode > 0 && episode > existingEntry.episode)
             );
-            if (!isNewSeriesEpisode) return;
+            if (!isForwardEpisode) return;
         }
 
         const translatorId = String(p.translator_id || 1);
@@ -4067,8 +4111,8 @@
 
     function setNativePlayerHidden(hidden) {
         const nodes = getNativePlayerNodes();
-        if (nodes.some(n => n.classList.contains('r2t-hidden') !== hidden)) {
-            runSafeDomUpdate(() => nodes.forEach(n => n.classList.toggle('r2t-hidden', hidden)));
+        if (nodes.some(n => n.classList.contains('hde-hidden') !== hidden)) {
+            runSafeDomUpdate(() => nodes.forEach(n => n.classList.toggle('hde-hidden', hidden)));
         }
     }
 
@@ -4091,13 +4135,13 @@
     }
 
     function pauseTapeopPlayer() {
-        try { tapeopRuntime.iframe?.contentWindow?.postMessage({ type: 'r2t-pause' }, 'https://tapeop.dev'); } catch {}
+        try { tapeopRuntime.iframe?.contentWindow?.postMessage({ type: 'hde-pause' }, 'https://tapeop.dev'); } catch {}
     }
 
     function syncTapeopFallbackButtonState() {
         try {
             tapeopRuntime.iframe?.contentWindow?.postMessage(
-                { type: 'r2t-fallback-btn', show: Boolean(settings.tapeopFallbackButton) },
+                { type: 'hde-fallback-btn', show: Boolean(settings.tapeopFallbackButton) },
                 'https://tapeop.dev'
             );
         } catch {}
@@ -4115,7 +4159,7 @@
 
         let payload = '';
         try { payload = encodeURIComponent(utf8ToBase64(JSON.stringify(movieForTapeop))); } catch {}
-        runSafeDomUpdate(() => { iframe.src = 'https://tapeop.dev/#r2t=' + tabId + (payload ? '&r2td=' + payload : ''); });
+        runSafeDomUpdate(() => { iframe.src = 'https://tapeop.dev/#hde=' + tabId + (payload ? '&hded=' + payload : ''); });
     }
 
     function ensureTapeopIframeLoaded() {
@@ -4173,12 +4217,12 @@
             if (tabName === 'tapeop') {
                 pauseRezkaNativePlayer();
                 setNativePlayerHidden(true);
-                tapeopRuntime.playerBox.classList.remove('r2t-hidden');
+                tapeopRuntime.playerBox.classList.remove('hde-hidden');
                 ensureTapeopIframeLoaded();
                 updateTapeopIframeHeight();
             } else {
                 pauseTapeopPlayer();
-                tapeopRuntime.playerBox.classList.add('r2t-hidden');
+                tapeopRuntime.playerBox.classList.add('hde-hidden');
                 setNativePlayerHidden(false);
                 window.dispatchEvent(new Event('resize'));
             }
@@ -4189,7 +4233,7 @@
         let list = document.querySelector('#translators-list, .b-translators__list');
         if (list) return list;
         const block = document.createElement('div');
-        block.className = 'b-translators__block r2t-synthetic-translators';
+        block.className = 'b-translators__block hde-synthetic-translators';
         block.innerHTML = '<div class="b-translators__title">Выбрать озвучку:</div><ul id="translators-list" class="b-translators__list"><li class="b-translator__item active" title="HDrezka">HDrezka</li></ul>';
         anchor.parentNode.insertBefore(block, anchor);
         return block.querySelector('#translators-list');
@@ -4197,7 +4241,7 @@
 
     function installTapeopUi() {
         if (!settings.tapeopEnabled || !isWatchPage() || document.readyState === 'loading') return false;
-        if (tapeopRuntime.installed || document.getElementById('r2t-player-box')) return true;
+        if (tapeopRuntime.installed || document.getElementById('hde-player-box')) return true;
         const player = document.getElementById('player');
         const initialMovie = player && getBaseMedia();
         if (!initialMovie) return false;
@@ -4208,17 +4252,17 @@
             tapeopRuntime.lastActiveNativeItem = list.querySelector('.b-translator__item.active') || tapeopRuntime.lastActiveNativeItem;
 
             const item = document.createElement('li');
-            item.id = 'r2t-translator-tapeop';
-            item.className = 'b-translator__item r2t-translator-item';
+            item.id = 'hde-translator-tapeop';
+            item.className = 'b-translator__item hde-translator-item';
             item.title = 'Плеер TapeOp';
             item.textContent = 'TapeOp';
             list.insertBefore(item, list.firstChild);
 
             const box = document.createElement('div');
-            box.id = 'r2t-player-box';
-            box.className = 'r2t-player-box';
+            box.id = 'hde-player-box';
+            box.className = 'hde-player-box';
             const iframe = document.createElement('iframe');
-            iframe.className = 'r2t-iframe';
+            iframe.className = 'hde-iframe';
             iframe.allowFullscreen = true;
             iframe.allow = 'autoplay; fullscreen; encrypted-media';
             iframe.src = 'about:blank';
@@ -4263,15 +4307,15 @@
             if (!tapeopRuntime.installed) return;
             pauseTapeopPlayer();
             runSafeDomUpdate(() => {
-                tapeopRuntime.tapeopItem?.classList.add('r2t-hidden');
-                tapeopRuntime.playerBox?.classList.add('r2t-hidden');
+                tapeopRuntime.tapeopItem?.classList.add('hde-hidden');
+                tapeopRuntime.playerBox?.classList.add('hde-hidden');
             });
             tapeopRuntime.activeTab = 'rezka';
             syncTranslatorsActiveState();
             setNativePlayerHidden(false);
             window.dispatchEvent(new Event('resize'));
         } else if (tapeopRuntime.installed) {
-            runSafeDomUpdate(() => tapeopRuntime.tapeopItem?.classList.remove('r2t-hidden'));
+            runSafeDomUpdate(() => tapeopRuntime.tapeopItem?.classList.remove('hde-hidden'));
             ensureTapeopItemPosition();
             switchPlayerTab(settings.tapeopDefault ? 'tapeop' : 'rezka');
         } else {
@@ -4310,7 +4354,7 @@
     }
 
     // =========================================================================
-    // 11–12. МЕНЮ «СВОИ ФУНКЦИИ» С ГРУППИРОВКОЙ ПО КАТЕГОРИЯМ
+    // 11–12. МЕНЮ «HDrezka Extended» В HDREZKA IMPROVEMENT
     // =========================================================================
     const CUSTOM_FEATURES = [
         // Плеер TapeOp
@@ -4371,8 +4415,11 @@
     const CUSTOM_FEATURES_MAP = new Map(CUSTOM_FEATURES.map(f => [f.id, f]));
 
     function cleanRussiaLabelInMenu() {
+        const settingsRoot = document.querySelector('.r4-settings');
+        if (!settingsRoot) return;
+        if (russiaLabelCleaned && settingsRoot.dataset.hdeCleaned === '1') return;
         const labelPattern = /[\s\u00A0]*\(\s*страна[\s\u00A0\-\u2010-\u2015]оккупант[^)]*\)/gi;
-        for (const scope of [document.querySelector('.r4-settings'), document.getElementById('top-head')].filter(Boolean)) {
+        for (const scope of [settingsRoot, document.getElementById('top-head')].filter(Boolean)) {
             if (!/оккупант/i.test(scope.textContent || '')) continue;
             runSafeDomUpdate(() => {
                 const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null);
@@ -4381,10 +4428,12 @@
                 }
             });
         }
+        settingsRoot.dataset.hdeCleaned = '1';
+        russiaLabelCleaned = true;
     }
 
     function syncCustomMenuStates() {
-        const items = document.querySelectorAll('#custom-hi-section .custom-hi-item, #custom-hi-section .custom-hi-tri-item');
+        const items = document.querySelectorAll('#hde-menu-section .hde-item, #hde-menu-section .hde-tri-item');
         if (!items.length) return;
         runSafeDomUpdate(() => items.forEach(wrap => {
             const f = CUSTOM_FEATURES_MAP.get(wrap.dataset.featureId);
@@ -4410,7 +4459,7 @@
         const menuList = document.querySelector('.r4-settings > ul');
         if (!menuList) return false;
 
-        const existing = document.getElementById('custom-hi-section');
+        const existing = document.getElementById('hde-menu-section');
         if (existing) {
             if (menuList.lastElementChild !== existing) runSafeDomUpdate(() => menuList.appendChild(existing));
             if (isCustomSectionOpen) syncCustomMenuStates();
@@ -4418,8 +4467,8 @@
         }
 
         const liSection = document.createElement('li');
-        liSection.id = 'custom-hi-section';
-        liSection.innerHTML = `<div class="r4-setting custom-hi-submenu"><div class="r4-setting-text-block"><span class="r4-setting-label">Свои функции</span></div><span class="r4-setting-submenu-arrow" style="transform:rotate(${isCustomSectionOpen ? '0deg' : '180deg'})"></span><ul class="${isCustomSectionOpen ? '' : 'hidden'}"></ul></div>`;
+        liSection.id = 'hde-menu-section';
+        liSection.innerHTML = `<div class="r4-setting hde-submenu"><div class="r4-setting-text-block"><span class="r4-setting-label">HDrezka Extended</span></div><span class="r4-setting-submenu-arrow" style="transform:rotate(${isCustomSectionOpen ? '0deg' : '180deg'})"></span><ul class="${isCustomSectionOpen ? '' : 'hidden'}"></ul></div>`;
 
         const submenuDiv = liSection.firstElementChild;
         const arrowSpan = submenuDiv.querySelector('.r4-setting-submenu-arrow');
@@ -4431,7 +4480,7 @@
             if (f.group && f.group !== lastGroup) {
                 lastGroup = f.group;
                 const grpLi = document.createElement('li');
-                grpLi.className = 'custom-hi-group-header';
+                grpLi.className = 'hde-group-header';
                 grpLi.textContent = f.group;
                 subUl.appendChild(grpLi);
             }
@@ -4440,7 +4489,7 @@
             if (f.type === 'tri') {
                 const curVal = f.getValue();
                 const idx = Math.max(0, f.options.findIndex(o => o.value === curVal));
-                itemLi.innerHTML = `<div class="r4-tumbler-wrapper r4-setting custom-hi-tri-item" data-feature-id="${f.id}" data-tri-idx="${idx}"><div class="r4-tumbler"><div class="r4-tumbler-point" data-opt-idx="0"></div><div class="r4-tumbler-point" data-opt-idx="1"></div><div class="r4-tumbler-point" data-opt-idx="2"></div><div class="r4-tumbler-dot"></div></div><div class="r4-setting-text-block"><span class="r4-setting-label"></span><span class="r4-setting-text-value">${escapeHtml(f.options[idx].text)}</span></div></div>`;
+                itemLi.innerHTML = `<div class="r4-tumbler-wrapper r4-setting hde-tri-item" data-feature-id="${f.id}" data-tri-idx="${idx}"><div class="r4-tumbler"><div class="r4-tumbler-point" data-opt-idx="0"></div><div class="r4-tumbler-point" data-opt-idx="1"></div><div class="r4-tumbler-point" data-opt-idx="2"></div><div class="r4-tumbler-dot"></div></div><div class="r4-setting-text-block"><span class="r4-setting-label"></span><span class="r4-setting-text-value">${escapeHtml(f.options[idx].text)}</span></div></div>`;
                 const wrap = itemLi.firstElementChild;
                 wrap.querySelector('.r4-setting-label').textContent = f.label;
                 const valSpan = wrap.querySelector('.r4-setting-text-value');
@@ -4459,7 +4508,7 @@
                 });
             } else {
                 const on = Boolean(f.getValue());
-                itemLi.innerHTML = `<div class="r4-tumbler-wrapper r4-on-of-tumbler r4-setting custom-hi-item${on ? ' is-on' : ''}" data-feature-id="${f.id}"><div class="r4-tumbler"><div class="r4-tumbler-point"></div><div class="r4-tumbler-point"></div><div class="r4-tumbler-dot"></div></div><div class="r4-setting-text-block"><span class="r4-setting-label"></span><span class="r4-setting-text-value">${on ? 'Вкл' : 'Выкл'}</span></div></div>`;
+                itemLi.innerHTML = `<div class="r4-tumbler-wrapper r4-on-of-tumbler r4-setting hde-item${on ? ' is-on' : ''}" data-feature-id="${f.id}"><div class="r4-tumbler"><div class="r4-tumbler-point"></div><div class="r4-tumbler-point"></div><div class="r4-tumbler-dot"></div></div><div class="r4-setting-text-block"><span class="r4-setting-label"></span><span class="r4-setting-text-value">${on ? 'Вкл' : 'Выкл'}</span></div></div>`;
                 const wrap = itemLi.firstElementChild;
                 wrap.querySelector('.r4-setting-label').textContent = f.label;
                 const valSpan = wrap.querySelector('.r4-setting-text-value');
@@ -4523,15 +4572,15 @@
             tapeopRuntime.iframe.contentWindow &&
             ev.source === tapeopRuntime.iframe.contentWindow
         );
-        if (ev.data?.type === 'r2t-progress') {
+        if (ev.data?.type === 'hde-progress') {
             if (fromTapeop) handleTapeopProgressMessage(ev.data);
             return;
         }
-        if (ev.data?.type === 'r2t-switch-rezka') {
+        if (ev.data?.type === 'hde-switch-rezka') {
             if (tapeopRuntime.installed && fromTapeop) switchPlayerTab('rezka');
             return;
         }
-        if (ev.data?.type === 'r2t-no-players') {
+        if (ev.data?.type === 'hde-no-players') {
             if (!fromTapeop) return;
             if (tapeopRuntime.tapeopItem && tapeopRuntime.movie) {
                 tapeopRuntime.tapeopItem.title = `В базе TapeOp пока нет источников для этого релиза (${tapeopRuntime.movie.year || ''})`;
@@ -4613,7 +4662,7 @@
         installWatchLaterAction();
         normalizeFavoriteButtonText();
         const indicatorsSynced = syncContinueIndicators();
-        if (!indicatorsSynced) syncWatchedCatalogFilter();
+        if (!indicatorsSynced) syncWatchedCatalogFilter(false);
         syncCardRatingsStyle();
         syncContinueImdbColumn();
         syncFranchiseRatingsStyle();
@@ -4636,11 +4685,11 @@
         syncNewestSliderLayout();
     }, { once: true });
 
-    function isPlayerInternalMutation(mutations) {
+    function isIgnoredMutation(mutations) {
         for (let i = 0; i < mutations.length; i++) {
             const t = mutations[i].target;
             const el = t && (t.nodeType === 1 ? t : t.parentElement);
-            if (!el || !el.closest('#cdnplayer, #oframecdnplayer, #r2t-player-box')) return false;
+            if (!el || !el.closest('#cdnplayer, #oframecdnplayer, #hde-player-box, #hd-comments-list')) return false;
         }
         return true;
     }
@@ -4648,7 +4697,7 @@
     let mutationTimer = null;
     observer = new MutationObserver((mutations) => {
         if (internalMutationDepth > 0 || mutationTimer !== null) return;
-        if (isPlayerInternalMutation(mutations)) return;
+        if (isIgnoredMutation(mutations)) return;
         mutationTimer = setTimeout(() => { mutationTimer = null; syncPageUi(); }, 120);
     });
 
@@ -4670,7 +4719,7 @@
             syncHeaderSpacer();
             syncPopularLinksLayout();
             syncNewestSliderLayout();
-            syncWatchedCatalogFilter();
+            syncWatchedCatalogFilter(true);
             updateTapeopIframeHeight();
             if (isContinuePage() && settings.continueImdbColumn) syncContinueImdbColumn(true);
             if (settings.restyleCardRatings) syncCardRatingsStyle(true);
@@ -4698,7 +4747,7 @@
         const movie = resolveMovieDataOnTapeop();
         if (!movie) return;
         try {
-            window.name = 'r2t_cache:' + JSON.stringify(movie);
+            window.name = 'hde_cache:' + JSON.stringify(movie);
             if (location.hash && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
         } catch {}
         cleanTapeopEmbedUi(movie);
@@ -4708,15 +4757,15 @@
 
     function resolveMovieDataOnTapeop() {
         const hash = String(location.hash || '');
-        const dm = hash.match(/(?:[?#&]|^)r2td=([^&]+)/i);
+        const dm = hash.match(/(?:[?#&]|^)hded=([^&]+)/i);
         if (dm) {
             try { const p = JSON.parse(base64ToUtf8(decodeURIComponent(dm[1]))); if (p?.title) return p; } catch {}
         }
         const store = gmGet(TAPEOP_MOVIE_KEY, null);
-        const im = hash.match(/(?:[?#&]|^)r2t=([a-z0-9_]+)/i);
+        const im = hash.match(/(?:[?#&]|^)hde=([a-z0-9_]+)/i);
         if (store && im && store[im[1]]?.movie) return store[im[1]].movie;
         try {
-            if (window.name?.startsWith('r2t_cache:')) {
+            if (window.name?.startsWith('hde_cache:')) {
                 const c = JSON.parse(window.name.slice(10));
                 if (c?.title) return c;
             }
@@ -4727,7 +4776,7 @@
 
     function installTapeopPauseListener() {
         window.addEventListener('message', (ev) => {
-            if (ev.data?.type !== 'r2t-pause') return;
+            if (ev.source !== window.parent || ev.data?.type !== 'hde-pause') return;
             document.querySelectorAll('video').forEach(v => v.pause());
             document.querySelectorAll('iframe').forEach(f => {
                 try {
@@ -4744,8 +4793,7 @@
         const code = `(function(){
             var D=JSON.parse(${movieLit}),V=${verLit},origFetch=window.fetch.bind(window);
             var P={playing:false,season:0,episode:0,time:0,duration:0,translation:""};
-            var lastEmitTs=0,interactTimer=null,hasRealPlay=false,bridgeConnected=false,lastBalSrc="";
-            var frameTag=D.isSeries?"r2t_bal_frame:1":"r2t_bal_frame:0";
+            var lastEmitTs=0,interactTimer=null,hasRealPlay=false,lastBalSrc="";
 
             function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
             function buildUrl(p){var u=new URL("https://api.kinobox.tv/api/players");for(var k in p)if(p[k]!==undefined&&p[k]!==null&&String(p[k]).trim()!=="")u.searchParams.set(k,String(p[k]).trim());return u.toString();}
@@ -4771,7 +4819,7 @@
                 lastEmitTs=now;
                 try{
                     window.parent.postMessage({
-                        type:"r2t-progress",
+                        type:"hde-progress",
                         event:evName||"update",
                         playing:P.playing,
                         season:P.season||0,
@@ -4783,12 +4831,10 @@
                     },"*");
                 }catch(e){}
             }
-            function tagBalancerFrames(){
+            function watchBalancerSrcSwitch(){
                 var frames=document.querySelectorAll("iframe"),mainFrame=null,mainIsBig=false;
                 for(var i=0;i<frames.length;i++){
-                    var f=frames[i];
-                    if(f.name!==frameTag)f.name=frameTag;
-                    var src=f.getAttribute("src")||"";
+                    var f=frames[i],src=f.getAttribute("src")||"";
                     if(!src||src==="about:blank")continue;
                     var r=f.getBoundingClientRect();
                     var isBig=r.width>200&&r.height>150;
@@ -4808,9 +4854,9 @@
                     }
                 }
             }
-            tagBalancerFrames();
+            watchBalancerSrcSwitch();
             if(typeof MutationObserver==="function"){
-                new MutationObserver(tagBalancerFrames).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});
+                new MutationObserver(watchBalancerSrcSwitch).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});
             }
 
             function applyExtracted(info,evName,resetTr){
@@ -4882,30 +4928,19 @@
             }
             window.addEventListener("message",function(ev){
                 var d=ev.data;
-                if(d&&d.type==="r2t-fallback-btn"){
+                if(d&&d.type==="hde-fallback-btn"){
+                    if(ev.source!==window.parent)return;
                     D.showFallbackButton=!!d.show;
-                    var b=document.getElementById("r2t-fallback-rezka-btn");
+                    var b=document.getElementById("hde-fallback-rezka-btn");
                     if(b)b.style.display=D.showFallbackButton?"inline-block":"none";
                     return;
                 }
                 if(!d||ev.source===window.parent)return;
-                if(d&&d.type==="r2t-bal-state"){
-                    bridgeConnected=true;
-                    if(interactTimer){clearTimeout(interactTimer);interactTimer=null;}
-                    applyExtracted({
-                        season:toInt(d.season),
-                        episode:toInt(d.episode),
-                        translation:cleanTr(d.translation),
-                        time:toSec(d.time),
-                        duration:toSec(d.duration)||0
-                    },d.event||"update",false);
-                    return;
-                }
                 if(typeof d==="string"){
                     if(d[0]==="{"){try{d=JSON.parse(d);}catch(e){return;}}
                     else return;
                 }
-                if(!d||typeof d!=="object"||String(d.type||"").indexOf("r2t-")===0)return;
+                if(!d||typeof d!=="object"||String(d.type||"").indexOf("hde-")===0)return;
                 var evName=detectEventName(d);
                 var info=parseObjRecursive(d,0);
                 if(evName==="time"&&info.time===null&&typeof d.value==="number")info.time=toSec(d.value);
@@ -4929,7 +4964,7 @@
             }catch(e){}
             window.addEventListener("blur",function(){
                 setTimeout(function(){
-                    if(hasRealPlay||bridgeConnected||document.getElementById("r2t-empty-notice"))return;
+                    if(hasRealPlay||document.getElementById("hde-empty-notice"))return;
                     var act=document.activeElement;
                     if(act&&act.tagName==="IFRAME"){
                         var urlInfo=parseUrlParams(act.src||"");
@@ -4937,11 +4972,11 @@
                         if(!interactTimer){
                             interactTimer=setTimeout(function(){
                                 interactTimer=null;
-                                if(!hasRealPlay&&!bridgeConnected&&!document.getElementById("r2t-empty-notice")&&document.visibilityState!=="hidden"){
+                                if(!hasRealPlay&&!document.getElementById("hde-empty-notice")&&document.visibilityState!=="hidden"){
                                     P.playing=true;
                                     emitProgress("interact",true,false);
                                 }
-                            },12000);
+                            },7000);
                         }
                     }
                 },60);
@@ -4972,19 +5007,19 @@
                 return map;
             }
             function showEmpty(){
-                try{window.parent.postMessage({type:"r2t-no-players"},"*");}catch(e){}
-                var bt=document.getElementById("r2t-bottom-title");if(bt)bt.style.setProperty("display","none","important");
-                if(document.getElementById("r2t-empty-notice"))return;
+                try{window.parent.postMessage({type:"hde-no-players"},"*");}catch(e){}
+                var bt=document.getElementById("hde-bottom-title");if(bt)bt.style.setProperty("display","none","important");
+                if(document.getElementById("hde-empty-notice"))return;
                 var btnLabel=D.isUpcomingTrailer?"Открыть плеер Rezka (трейлер)":"Смотреть в плеере Rezka";
                 var btnDisp=D.showFallbackButton===false?"none":"inline-block";
-                var box=document.createElement("div");box.id="r2t-empty-notice";
+                var box=document.createElement("div");box.id="hde-empty-notice";
                 box.style.cssText="position:fixed;inset:0;z-index:999999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0d1317;color:#cfd8dc;font-family:Arial,sans-serif;text-align:center;padding:24px;box-sizing:border-box;";
-                box.innerHTML='<div style="font-size:16px;font-weight:bold;color:#fff;margin-bottom:8px;">Источники для «'+esc(D.title||D.cleanTitle)+'» в базе TapeOp пока отсутствуют</div><div style="font-size:13px;color:#8fa1ab;max-width:480px;line-height:1.45;margin-bottom:18px;">Релиз ещё не появился у балансеров под своим ID ('+esc(D.imdb||D.kinopoisk||D.year||"новый релиз")+'). Одноимённые старые фильмы других лет заблокированы защитой от подмены.</div><button id="r2t-fallback-rezka-btn" type="button" style="display:'+btnDisp+';background:#0097a7;color:#fff;border:0;border-radius:4px;padding:10px 20px;font-size:13px;font-weight:bold;cursor:pointer;transition:background .15s ease;">'+esc(btnLabel)+'</button>';
-                var btn=box.querySelector("#r2t-fallback-rezka-btn");
+                box.innerHTML='<div style="font-size:16px;font-weight:bold;color:#fff;margin-bottom:8px;">Источники для «'+esc(D.title||D.cleanTitle)+'» в базе TapeOp пока отсутствуют</div><div style="font-size:13px;color:#8fa1ab;max-width:480px;line-height:1.45;margin-bottom:18px;">Релиз ещё не появился у балансеров под своим ID ('+esc(D.imdb||D.kinopoisk||D.year||"новый релиз")+'). Одноимённые старые фильмы других лет заблокированы защитой от подмены.</div><button id="hde-fallback-rezka-btn" type="button" style="display:'+btnDisp+';background:#0097a7;color:#fff;border:0;border-radius:4px;padding:10px 20px;font-size:13px;font-weight:bold;cursor:pointer;transition:background .15s ease;">'+esc(btnLabel)+'</button>';
+                var btn=box.querySelector("#hde-fallback-rezka-btn");
                 if(btn){
                     btn.addEventListener("mouseenter",function(){btn.style.background="#00acc1";});
                     btn.addEventListener("mouseleave",function(){btn.style.background="#0097a7";});
-                    btn.addEventListener("click",function(){try{window.parent.postMessage({type:"r2t-switch-rezka"},"*");}catch(e){}});
+                    btn.addEventListener("click",function(){try{window.parent.postMessage({type:"hde-switch-rezka"},"*");}catch(e){}});
                 }
                 (document.body||document.documentElement).appendChild(box);
             }
@@ -5022,369 +5057,14 @@
         injectPageScript(code);
     }
 
-    // =========================================================================
-    // 15. СЕНСОР ВНУТРИ БАЛАНСЕРОВ (ПРОВЕРКА ANCESTOR ORIGINS + НИЗКИЙ CPU)
-    // =========================================================================
-    function detectTapeopBalancerContext() {
-        const tapeopOriginRe = /^https:\/\/(?:www\.)?tapeop\.dev$/i;
-        let targetOrigin = '';
-        let depth = 0;
-
-        try {
-            const ao = location.ancestorOrigins;
-            if (ao && ao.length > 0) {
-                for (let i = 0; i < ao.length; i++) {
-                    if (tapeopOriginRe.test(ao[i])) {
-                        targetOrigin = ao[i];
-                        depth = i;
-                        break;
-                    }
-                }
-                if (!targetOrigin) return null;
-            }
-        } catch {}
-
-        if (!targetOrigin) {
-            const ref = document.referrer || '';
-            const refM = ref.match(/^(https:\/\/(?:www\.)?tapeop\.dev)(?:\/|$)/i);
-            if (refM) {
-                targetOrigin = refM[1];
-                depth = 0;
-            } else if (/^r2t_bal_frame(?::[01])?$/.test(window.name || '')) {
-                targetOrigin = 'https://tapeop.dev';
-                depth = 0;
-            } else {
-                return null;
-            }
-        }
-
-        const nameM = String(window.name || '').match(/^r2t_bal_frame:([01])$/);
-        const isSeries = nameM ? nameM[1] === '1' : null;
-        return { targetOrigin, depth, isSeries };
-    }
-
-    function initBalancerBridge(balCtx) {
-        const needSeriesScan = balCtx.isSeries !== false;
-        const targetOrigin = balCtx.targetOrigin || 'https://tapeop.dev';
-        let targetWin = window.parent;
-        try {
-            for (let i = 0; i < (balCtx.depth || 0); i++) {
-                if (targetWin && targetWin.parent && targetWin.parent !== targetWin) {
-                    targetWin = targetWin.parent;
-                }
-            }
-        } catch {}
-
-        const state = { season: 0, episode: 0, translation: '', playing: false, time: 0, duration: 0 };
-        let lastSentSig = '';
-        let lastTimeSentTs = 0;
-        let lastFullScanTs = 0;
-
-        const SEASON_RE = /(?:^|[\s(])(?:сезон|season)\s*(\d{1,3})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,3})(?:-?[йя])?\s*(?:сезон|season)(?![а-яёіїєґa-z0-9])/i;
-        const EPISODE_RE = /(?:^|[\s(])(?:серия|эпизод|episode|ep\.?)\s*(\d{1,4})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,4})(?:-?[йя])?\s*(?:серия|эпизод|episode)(?![а-яёіїєґa-z0-9])/i;
-        const AD_TOKEN_RE = /(?:^|[\s_-])(?:ad|ads|adv|advert|advertising|vast|vpaid|preroll|midroll|postroll|promo|sponsor|commercial)(?:$|[\s_-])/i;
-
-        const parseNum = (txt, re) => {
-            const m = String(txt || '').match(re);
-            if (!m) return 0;
-            const raw = m[1] || m[2] || m[3] || '';
-            const n = parseInt(raw, 10);
-            return (n > 0 && n < 5000) ? n : 0;
-        };
-
-        const isNoiseLabel = (s) => /^(?:\d{3,4}p|4k|uhd|hdr|auto|авто|0\.[257]+x|1(?:\.0)?x|1\.[257]+x|2(?:\.0)?x|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s);
-
-        const isLikelyTranslation = (s) => {
-            if (!s || s.length < 2 || s.length > 65 || isNoiseLabel(s)) return false;
-            if (/^\d+$/.test(s)) return false;
-            if (/^(?:сезон|season|серия|episode|качество|quality|скорость|speed|субтитры\s*:?\s*выкл|выкл|off|none|нет|поделиться|настройки|settings|fullscreen|плей|пауза)$/i.test(s)) return false;
-            if (SEASON_RE.test(s) || EPISODE_RE.test(s)) return false;
-            return true;
-        };
-
-        const hasStudioOrDubKeyword = (s) => /(?:дубляж|дублирован|укр\.\s*дуб|многоголос|двухголос|одноголос|закадр|студия|studio|озвуч|перевод|оригинал|субтитр|украин|казах|узбек|lostfilm|red\s*head|rhs|кубик|hdrezka|tvshows|newstudio|alexfilm|coldfilm|jaskier|viruse|vitation|левитац|anilibria|anidub|пифагор|банда|flarrow)/i.test(s);
-
-        function getCleanLabel(el) {
-            if (!el) return '';
-            const clone = el.cloneNode(true);
-            clone.querySelectorAll('.uhd, [class*="uhd"], [class*="badge"], [class*="quality"], svg, i').forEach(n => n.remove());
-            return (clone.textContent || '')
-                .replace(/(?<![а-яёіїєґa-z0-9])(?:4k|uhd|hdr10\+?|hdr|2160p|1080p|720p)(?![а-яёіїєґa-z0-9])/gi, ' ')
-                .replace(/\s+/g, ' ')
-                .trim();
-        }
-
-        function isElementVisible(el) {
-            if (!el || !el.getBoundingClientRect) return false;
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return false;
-            const cs = window.getComputedStyle(el);
-            return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0;
-        }
-
-        function sendState(eventName = 'update', force = false) {
-            const sig = `${state.season}|${state.episode}|${state.translation}|${state.playing ? 1 : 0}`;
-            const now = Date.now();
-            if (!force && eventName === 'time' && now - lastTimeSentTs < 5000) return;
-            if (!force && eventName !== 'time' && sig === lastSentSig) return;
-            lastSentSig = sig;
-            if (eventName === 'time') lastTimeSentTs = now;
-
-            const payload = {
-                type: 'r2t-bal-state',
-                event: eventName,
-                season: needSeriesScan ? state.season : 0,
-                episode: needSeriesScan ? state.episode : 0,
-                translation: state.translation,
-                playing: state.playing,
-                time: Math.round(state.time || 0),
-                duration: Math.round(state.duration || 0)
-            };
-            try {
-                if (targetWin && targetWin !== window.self) {
-                    targetWin.postMessage(payload, targetOrigin);
-                }
-            } catch {}
-        }
-
-        function scanUrl() {
-            try {
-                const u = new URL(location.href);
-                if (needSeriesScan) {
-                    const s = parseNum(u.searchParams.get('season') || u.searchParams.get('s') || '', /^(\d+)$/);
-                    const e = parseNum(u.searchParams.get('episode') || u.searchParams.get('e') || u.searchParams.get('seria') || '', /^(\d+)$/);
-                    if (s > 0) state.season = s;
-                    if (e > 0) state.episode = e;
-                }
-                const t = (u.searchParams.get('translation') || u.searchParams.get('voice') || '').trim();
-                if (isLikelyTranslation(t)) state.translation = t;
-            } catch {}
-        }
-
-        function scanDom(fastOnly = false) {
-            let foundSeason = 0;
-            let foundEpisode = 0;
-            let foundTranslation = '';
-
-            // 1. Точный приоритет для Alloha и похожих плееров (.select__drop-item.active / data-id^="t")
-            const activeDropItems = document.querySelectorAll(
-                '.select__drop-item.active, .select__drop-item.selected, ' +
-                'button.active[data-id^="t"], [data-id^="t"].active, [data-id^="t"].selected'
-            );
-            for (const el of activeDropItems) {
-                const dataId = el.getAttribute('data-id') || '';
-                const label = getCleanLabel(el);
-                if (!label) continue;
-
-                if (/^t\d+/i.test(dataId)) {
-                    if (isLikelyTranslation(label)) foundTranslation = label;
-                    continue;
-                }
-                if (needSeriesScan) {
-                    const sN = parseNum(label, SEASON_RE);
-                    const eN = parseNum(label, EPISODE_RE);
-                    if (sN > 0) foundSeason = sN;
-                    if (eN > 0) foundEpisode = eN;
-                    if (sN > 0 || eN > 0) continue;
-                }
-                if (!foundTranslation && isLikelyTranslation(label) && hasStudioOrDubKeyword(label)) {
-                    foundTranslation = label;
-                }
-            }
-
-            // 2. Нативные <select> (Kodik, Videoseed, Collaps, Turbo)
-            for (const sel of document.querySelectorAll('select')) {
-                const opt = sel.options?.[sel.selectedIndex];
-                const optText = getCleanLabel(opt);
-                if (!optText) continue;
-
-                const meta = `${sel.name || ''} ${sel.id || ''} ${sel.className || ''} ${sel.getAttribute('aria-label') || ''}`.toLowerCase();
-                const allOptsText = Array.from(sel.options || []).slice(0, 6).map(o => o.textContent || '').join(' ');
-
-                if (needSeriesScan && !foundSeason && (/season|сезон/.test(meta) || /сезон|season/i.test(allOptsText))) {
-                    const n = parseNum(optText, SEASON_RE) || parseNum(optText, /(\d{1,3})/);
-                    if (n > 0) foundSeason = n;
-                    continue;
-                }
-                if (needSeriesScan && !foundEpisode && (/episode|seria|сери/.test(meta) || /сери|episode/i.test(allOptsText))) {
-                    const n = parseNum(optText, EPISODE_RE) || parseNum(optText, /(\d{1,4})/);
-                    if (n > 0) foundEpisode = n;
-                    continue;
-                }
-                if (!foundTranslation && (/translat|voice|audio|dub|озвуч|перевод/.test(meta) || hasStudioOrDubKeyword(allOptsText)) && isLikelyTranslation(optText)) {
-                    foundTranslation = optText;
-                }
-            }
-
-            const stillMissing = () => !foundTranslation || (needSeriesScan && (!foundSeason || !foundEpisode));
-
-            if (!fastOnly && stillMissing()) {
-                lastFullScanTs = Date.now();
-
-                // 3. Другие активные/выбранные пункты
-                const activeEls = document.querySelectorAll(
-                    '.active, .selected, [aria-selected="true"], [data-active="true"], [class*="--active"], [class*="_active"]'
-                );
-                for (const el of activeEls) {
-                    if (el.children.length > 3) continue;
-                    const txt = getCleanLabel(el);
-                    if (!txt || txt.length > 65) continue;
-
-                    if (needSeriesScan) {
-                        const seCombo = txt.match(/\bS(\d{1,2})\s*E(\d{1,4})\b/i);
-                        if (seCombo) {
-                            const s = parseInt(seCombo[1], 10);
-                            const e = parseInt(seCombo[2], 10);
-                            if (!foundSeason && s > 0 && s < 500) foundSeason = s;
-                            if (!foundEpisode && e > 0 && e < 5000) foundEpisode = e;
-                            continue;
-                        }
-                        const sN = !foundSeason ? parseNum(txt, SEASON_RE) : 0;
-                        const eN = !foundEpisode ? parseNum(txt, EPISODE_RE) : 0;
-                        if (sN > 0) foundSeason = sN;
-                        if (eN > 0) foundEpisode = eN;
-                        if (sN > 0 || eN > 0) continue;
-                    }
-                    if (!foundTranslation && isLikelyTranslation(txt)) {
-                        const inTrContainer = Boolean(el.closest('[class*="translat" i], [class*="voice" i], [class*="audio" i], [class*="dub" i], [class*="studio" i], [id*="translat" i], [id*="voice" i]'));
-                        if (inTrContainer || hasStudioOrDubKeyword(txt)) {
-                            foundTranslation = txt;
-                        }
-                    }
-                }
-
-                // 4. Резерв: видимые кнопки-заголовки в верхней части плеера (вне выпадающих списков)
-                if (stillMissing()) {
-                    const triggers = document.querySelectorAll('button, [role="button"], [class*="current"], [class*="selected"]');
-                    for (const el of triggers) {
-                        if (el.classList.contains('select__drop-item')) continue;
-                        if (el.closest('.baron__scroller, [class*="drop"], [class*="dropdown-list"], ul')) continue;
-                        if (!isElementVisible(el)) continue;
-                        const rect = el.getBoundingClientRect();
-                        if (rect.top > 130) continue;
-                        const txt = getCleanLabel(el);
-                        if (!txt || txt.length > 65) continue;
-
-                        if (needSeriesScan) {
-                            const sN = !foundSeason ? parseNum(txt, SEASON_RE) : 0;
-                            const eN = !foundEpisode ? parseNum(txt, EPISODE_RE) : 0;
-                            if (sN > 0) foundSeason = sN;
-                            if (eN > 0) foundEpisode = eN;
-                            if (sN > 0 || eN > 0) continue;
-                        }
-                        if (!foundTranslation && isLikelyTranslation(txt) && hasStudioOrDubKeyword(txt)) {
-                            foundTranslation = txt;
-                        }
-                    }
-                }
-            }
-
-            let changed = false;
-            if (needSeriesScan && foundSeason > 0 && state.season !== foundSeason) { state.season = foundSeason; changed = true; }
-            if (needSeriesScan && foundEpisode > 0 && state.episode !== foundEpisode) { state.episode = foundEpisode; changed = true; }
-            if (foundTranslation && state.translation !== foundTranslation) { state.translation = foundTranslation; changed = true; }
-            if (changed) sendState('update', true);
-        }
-
-        function isAdVideo(v) {
-            if (!v) return true;
-            for (let cur = v, depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 7; cur = cur.parentElement, depth++) {
-                const cls = typeof cur.className === 'string' ? cur.className : '';
-                const id = cur.id || '';
-                if ((cls && AD_TOKEN_RE.test(cls)) || (id && AD_TOKEN_RE.test(id))) return true;
-            }
-            if (v.duration > 0 && isFinite(v.duration) && v.duration < 60) return true;
-            return false;
-        }
-
-        function isPlaybackUiNoise(mutations) {
-            const noiseSel = '[class*="progress" i], [class*="time" i], [class*="seek" i], [class*="buffer" i], [class*="volume" i], [class*="subtitle" i], [class*="caption" i]';
-            for (let i = 0; i < mutations.length; i++) {
-                const t = mutations[i].target;
-                const el = t && (t.nodeType === 1 ? t : t.parentElement);
-                if (!el || !el.closest(noiseSel)) return false;
-            }
-            return true;
-        }
-
-        document.addEventListener('play', (e) => {
-            const v = e.target;
-            if (!v || v.tagName !== 'VIDEO' || isAdVideo(v)) return;
-            state.playing = true;
-            if (v.currentTime > 0) state.time = v.currentTime;
-            if (v.duration > 0 && isFinite(v.duration)) state.duration = v.duration;
-            scanDom(false);
-            sendState('play', true);
-        }, true);
-
-        document.addEventListener('pause', (e) => {
-            const v = e.target;
-            if (!v || v.tagName !== 'VIDEO' || isAdVideo(v)) return;
-            state.playing = false;
-            if (v.currentTime > 0) state.time = v.currentTime;
-            sendState('pause', true);
-        }, true);
-
-        document.addEventListener('timeupdate', (e) => {
-            const v = e.target;
-            if (!v || v.tagName !== 'VIDEO' || v.paused || isAdVideo(v)) return;
-            if (v.currentTime > 0) state.time = v.currentTime;
-            if (v.duration > 0 && isFinite(v.duration)) state.duration = v.duration;
-            if (!state.playing && v.currentTime > 1) {
-                state.playing = true;
-                scanDom(false);
-                sendState('play', true);
-            } else {
-                sendState('time', false);
-            }
-        }, true);
-
-        let scanTimer = null;
-        const scheduleScan = (fromMutation = false) => {
-            if (scanTimer) return;
-            const delay = (fromMutation && state.playing) ? 1200 : 220;
-            const fastOnly = Boolean(fromMutation && state.playing && (
-                (!needSeriesScan && state.translation) ||
-                (Date.now() - lastFullScanTs < 10000)
-            ));
-            scanTimer = setTimeout(() => {
-                scanTimer = null;
-                scanDom(fastOnly);
-            }, delay);
-        };
-
-        scanUrl();
-        sendState('hello', true);
-
-        const startDomWatch = () => {
-            scanDom(false);
-            if (typeof MutationObserver === 'function' && document.body) {
-                new MutationObserver((mutations) => {
-                    if (isPlaybackUiNoise(mutations)) return;
-                    scheduleScan(true);
-                }).observe(document.body, {
-                    childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ['class', 'aria-selected', 'data-active']
-                });
-            }
-            document.addEventListener('click', () => { setTimeout(() => scanDom(false), 120); setTimeout(() => scanDom(false), 500); }, true);
-            document.addEventListener('change', () => scheduleScan(false), true);
-        };
-
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startDomWatch, { once: true });
-        else startDomWatch();
-    }
-
     function cleanTapeopEmbedUi(movie) {
         const st = document.createElement('style');
         st.textContent = `
             html,body{margin:0!important;padding:0!important;width:100%!important;height:100vh!important;max-height:100vh!important;background:#000!important;overflow:hidden!important;display:flex!important;flex-direction:column!important;box-sizing:border-box!important;}
-            #r2t-bottom-title{position:fixed!important;left:0!important;bottom:0!important;height:36px!important;padding:0 12px!important;display:flex!important;align-items:center!important;gap:5px!important;pointer-events:none!important;z-index:2147483647!important;box-sizing:border-box!important;overflow:hidden!important;white-space:nowrap!important;font:12.5px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif!important;user-select:none!important;}
-            #r2t-bottom-title .r2t-bt-name{color:#fff!important;font-weight:700!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
-            #r2t-bottom-title .r2t-bt-year{color:rgba(255,255,255,.45)!important;font-weight:400!important;flex-shrink:0!important;}
-            body:not(.r2t-ready) > *:not(#r2t-empty-notice){opacity:0!important;}
+            #hde-bottom-title{position:fixed!important;left:0!important;bottom:0!important;height:36px!important;padding:0 12px!important;display:flex!important;align-items:center!important;gap:5px!important;pointer-events:none!important;z-index:2147483647!important;box-sizing:border-box!important;overflow:hidden!important;white-space:nowrap!important;font:12.5px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif!important;user-select:none!important;}
+            #hde-bottom-title .hde-bt-name{color:#fff!important;font-weight:700!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
+            #hde-bottom-title .hde-bt-year{color:rgba(255,255,255,.45)!important;font-weight:400!important;flex-shrink:0!important;}
+            body:not(.hde-ready) > *:not(#hde-empty-notice){opacity:0!important;}
         `;
         (document.head || document.documentElement).appendChild(st);
 
@@ -5393,18 +5073,18 @@
         let embedObs = null, isFitting = false, fitScheduled = false;
 
         function ensureBadge() {
-            if (!document.body || !titleText || document.getElementById('r2t-empty-notice')) return null;
-            let b = document.getElementById('r2t-bottom-title');
+            if (!document.body || !titleText || document.getElementById('hde-empty-notice')) return null;
+            let b = document.getElementById('hde-bottom-title');
             if (!b) {
                 b = document.createElement('div');
-                b.id = 'r2t-bottom-title';
+                b.id = 'hde-bottom-title';
                 const n = document.createElement('span');
-                n.className = 'r2t-bt-name';
+                n.className = 'hde-bt-name';
                 n.textContent = titleText;
                 b.appendChild(n);
                 if (yearText) {
                     const y = document.createElement('span');
-                    y.className = 'r2t-bt-year';
+                    y.className = 'hde-bt-year';
                     y.textContent = `(${yearText})`;
                     b.appendChild(y);
                 }
@@ -5423,7 +5103,7 @@
                 if (!pFrame) return;
 
                 for (const node of document.body.querySelectorAll('header, nav, div, section')) {
-                    if (node === badge || badge?.contains(node) || node.id === 'r2t-empty-notice' || node.closest?.('#r2t-empty-notice') || node.dataset.r2tTopbarHidden === '1' || node.contains(pFrame) || pFrame.contains(node) || node.querySelector('iframe, video')) continue;
+                    if (node === badge || badge?.contains(node) || node.id === 'hde-empty-notice' || node.closest?.('#hde-empty-notice') || node.dataset.hdeTopbarHidden === '1' || node.contains(pFrame) || pFrame.contains(node) || node.querySelector('iframe, video')) continue;
                     const r = node.getBoundingClientRect();
                     if (r.height >= 16 && r.height <= 65 && r.top >= -5 && r.top <= 25 && r.width > 120) {
                         let topBar = node;
@@ -5431,7 +5111,7 @@
                             const pr = topBar.parentElement.getBoundingClientRect();
                             if (pr.height <= 65 && pr.top <= 25) topBar = topBar.parentElement; else break;
                         }
-                        topBar.dataset.r2tTopbarHidden = '1';
+                        topBar.dataset.hdeTopbarHidden = '1';
                         setStyleIfChanged(topBar, 'display', 'none', 'important');
                     }
                 }
@@ -5445,20 +5125,20 @@
                         setStyleIfChanged(anc, 'max-height', '100vh', 'important');
                     }
                     for (const ch of anc.children) {
-                        if (ch !== badge && ch.id !== 'r2t-empty-notice' && !ch.contains(pFrame) && ch !== pFrame && ch.dataset.r2tTopbarHidden !== '1') {
+                        if (ch !== badge && ch.id !== 'hde-empty-notice' && !ch.contains(pFrame) && ch !== pFrame && ch.dataset.hdeTopbarHidden !== '1') {
                             setStyleIfChanged(ch, 'flex-shrink', '0', 'important');
                         }
                     }
                 }
 
                 for (const [k, v] of [['flex', '1 1 0%'], ['min-height', '0'], ['width', '100%'], ['height', '100%'], ['border', 'none']]) setStyleIfChanged(pFrame, k, v, 'important');
-                document.body.classList.add('r2t-ready');
+                document.body.classList.add('hde-ready');
                 if (!badge) return;
 
                 const pBox = pFrame.getBoundingClientRect();
                 let minLeft = window.innerWidth - 16, topSum = 0, hSum = 0, cnt = 0;
                 for (const c of document.body.querySelectorAll('button, a, li, div, span')) {
-                    if (c === badge || badge.contains(c) || c.id === 'r2t-empty-notice' || c.closest?.('#r2t-empty-notice') || c.children.length > 1) continue;
+                    if (c === badge || badge.contains(c) || c.id === 'hde-empty-notice' || c.closest?.('#hde-empty-notice') || c.children.length > 1) continue;
                     const txt = (c.textContent || '').trim();
                     if (!txt || txt.length > 22) continue;
                     const cr = c.getBoundingClientRect();
@@ -5504,7 +5184,7 @@
             let ticks = 0;
             const id = setInterval(() => { if (++ticks > 32) clearInterval(id); scheduleFit(); }, 300);
             setTimeout(() => embedObs?.disconnect(), 20000);
-            setTimeout(() => document.body?.classList.add('r2t-ready'), 3500);
+            setTimeout(() => document.body?.classList.add('hde-ready'), 3500);
         };
 
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
