@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.1.5
+// @version      5.1.6
 // @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended с синхронизацией озвучек и серий, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
 // @icon         https://static.hdrezka.ac/templates/hdrezka/images/favicon.ico
@@ -4155,32 +4155,40 @@
         return (2 * hits) / ((s1.length - 1) + (s2.length - 1));
     }
 
+    function getImgLangMeta(el) {
+        if (!el) return '';
+        const parts = [];
+        for (const img of el.querySelectorAll('img')) {
+            const rawSrc = img.getAttribute('src') || '';
+            const fileName = rawSrc.split(/[?#]/)[0].split('/').pop() || '';
+            const alt = img.getAttribute('alt') || '';
+            const title = img.getAttribute('title') || '';
+            if (fileName) parts.push(fileName);
+            if (alt) parts.push(alt);
+            if (title) parts.push(title);
+        }
+        return parts.join(' ');
+    }
+
     function detectUaTranslator(raw, el = null) {
         const s = String(raw || '');
         if (/(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(s)) return true;
         if (s.includes('🇺🇦') || /[іїєґ]/i.test(s)) return true;
-        if (el) {
-            const img = el.querySelector('img');
-            if (img) {
-                const imgMeta = `${img.getAttribute('src') || ''} ${img.getAttribute('alt') || ''} ${img.getAttribute('title') || ''}`;
-                if (/(?:ua|ukr|укр|україн|украин)/i.test(imgMeta)) return true;
-            }
-        }
+        const imgMeta = getImgLangMeta(el);
+        if (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ua|ukr|ukrainian|укр|україн[а-яёіїєґ]*|украин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta)) return true;
         return false;
     }
 
     function detectOtherLangTag(raw, el = null) {
         const s = String(raw || '');
-        const img = el ? el.querySelector('img') : null;
-        const imgMeta = img ? `${img.getAttribute('src') || ''} ${img.getAttribute('alt') || ''} ${img.getAttribute('title') || ''}` : '';
-        const combo = `${s} ${imgMeta}`;
-        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh)?|kz)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇰🇿')) return 'kz';
-        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek)?|uz)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇺🇿')) return 'uz';
-        if (/(?<![а-яёіїєґa-z0-9])(?:бел(?:орус|арус)[а-яё]*|belarus[a-z]*|by)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇧🇾')) return 'by';
-        if (/(?<![а-яёіїєґa-z0-9])(?:грузин[а-яё]*|georgian|ge)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇬🇪')) return 'ge';
-        if (/(?<![а-яёіїєґa-z0-9])(?:армян[а-яё]*|armenian|am)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇦🇲')) return 'am';
-        if (/(?<![а-яёіїєґa-z0-9])(?:азерб[а-яё]*|azerbaijan[a-z]*|az)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇦🇿')) return 'az';
-        if (/(?<![а-яёіїєґa-z0-9])татар[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(combo)) return 'tt';
+        const imgMeta = getImgLangMeta(el);
+        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇰🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:kz|kaz(?:akh)?|каз[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'kz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇺🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:uz|uzb(?:ek)?|узб[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'uz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:бел(?:орус|арус)[а-яё]*|belarus[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇧🇾') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:by|bel(?:arus)?|бел(?:орус|арус)[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'by';
+        if (/(?<![а-яёіїєґa-z0-9])(?:грузин[а-яё]*|georgian)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇬🇪') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ge|geo|georgian|грузин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'ge';
+        if (/(?<![а-яёіїєґa-z0-9])(?:армян[а-яё]*|armenian)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇦🇲') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:am|arm|armenian|армян[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'am';
+        if (/(?<![а-яёіїєґa-z0-9])(?:азерб[а-яё]*|azerbaijan[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇦🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:az|aze|azerbaijan[a-z]*|азерб[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'az';
+        if (/(?<![а-яёіїєґa-z0-9])татар[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(s) || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:tt|tatar|татар[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'tt';
         return '';
     }
 
@@ -4196,9 +4204,11 @@
     }
 
     function extractStudioTokens(normStr) {
-        return String(normStr || '')
-            .split(' ')
-            .filter(w => w.length >= 2 && !GENERIC_TR_STOP.has(w));
+        return Array.from(new Set(
+            String(normStr || '')
+                .split(' ')
+                .filter(w => w.length >= 2 && !GENERIC_TR_STOP.has(w))
+        ));
     }
 
     function parseTranslatorMeta(raw, el = null) {
@@ -4206,8 +4216,9 @@
         const norm = normalizeTranslatorStr(s);
         const studio = extractStudioTokens(norm);
         const studioStr = studio.join(' ');
-        const lat = translitCanonical(studioStr);
-        const latTokens = lat ? lat.split(' ').filter(w => w.length >= 2) : [];
+        const rawLat = translitCanonical(studioStr);
+        const latTokens = rawLat ? Array.from(new Set(rawLat.split(' ').filter(w => w.length >= 2))) : [];
+        const lat = latTokens.length ? latTokens.join(' ') : rawLat;
         return {
             raw: s,
             norm,
@@ -4445,6 +4456,7 @@
     function handleExtPlayerProgressMessage(data) {
         if (!data || !extPlayerRuntime.installed || extPlayerRuntime.activeTab !== 'ext') return;
         const tp = extPlayerRuntime.progress;
+        const ss = extPlayerRuntime.saveSync;
         let stateChanged = false;
         let tooltipNeedsRefresh = false;
 
@@ -4494,16 +4506,20 @@
             collapseR4FullPage();
         } else if (data.event === 'pause') {
             tp.playing = false;
+            // Отменяем отложенную запись при мгновенном play(0)->pause(0) во время переключения озвучки
+            if (!ss.savedOnce && tp.time < 2 && ss.debounceTimer) {
+                clearTimeout(ss.debounceTimer);
+                ss.debounceTimer = null;
+            }
         }
 
         if (!settings.extPlayerAutoSaveContinue || !settings.watchHistoryRecording) return;
 
         if (data.event === 'play' || data.event === 'interact') {
             scheduleExtPlayerWatchSave(data.event === 'play' ? 750 : 1400);
-        } else if (stateChanged && (tp.playing || extPlayerRuntime.saveSync.savedOnce)) {
+        } else if (stateChanged && (tp.playing || ss.savedOnce)) {
             scheduleExtPlayerWatchSave(950);
         } else if (tp.playing && tp.time > 0) {
-            const ss = extPlayerRuntime.saveSync;
             if (!ss.savedOnce || (Math.abs(tp.time - ss.lastTime) >= 25 && Date.now() - ss.lastSaveTs >= 45000)) {
                 sendExtPlayerWatchSave(false, false);
             }
@@ -5438,16 +5454,19 @@
                 }
                 if(!d||ev.source===window.parent)return;
                 if(d&&d.type==="hde-bal-state"){
-                    bridgeConnected=true;
-                    if(interactTimer){clearTimeout(interactTimer);interactTimer=null;}
                     var balEv=d.event==="hello"?"update":(d.event||"update");
-                    applyExtracted({
+                    var balInfo={
                         season:toInt(d.season),
                         episode:toInt(d.episode),
                         translation:cleanTr(d.translation),
                         time:toSec(d.time),
                         duration:toSec(d.duration)||0
-                    },balEv,false);
+                    };
+                    if(d.event!=="hello"||balInfo.season||balInfo.episode||balInfo.translation||(balInfo.time!==null&&balInfo.time>0)){
+                        bridgeConnected=true;
+                        if(interactTimer){clearTimeout(interactTimer);interactTimer=null;}
+                    }
+                    applyExtracted(balInfo,balEv,false);
                     return;
                 }
                 if(typeof d==="string"){
@@ -5746,9 +5765,15 @@
 
         function getCleanLabel(el) {
             if (!el) return '';
-            const clone = el.cloneNode(true);
-            clone.querySelectorAll('.uhd, [class*="uhd"], [class*="badge"], [class*="quality"], svg, i').forEach(n => n.remove());
-            return (clone.textContent || '')
+            let raw = '';
+            if (el.childElementCount === 0) {
+                raw = el.textContent || '';
+            } else {
+                const clone = el.cloneNode(true);
+                clone.querySelectorAll('.uhd, [class*="uhd"], [class*="badge"], [class*="quality"], svg, i').forEach(n => n.remove());
+                raw = clone.textContent || '';
+            }
+            return raw
                 .replace(/(?<![а-яёіїєґa-z0-9])(?:4k|uhd|hdr10\+?|hdr|2160p|1080p|720p)(?![а-яёіїєґa-z0-9])/gi, ' ')
                 .replace(/\s+/g, ' ')
                 .trim();
@@ -5762,25 +5787,27 @@
             return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0;
         }
 
-        function isExcludedContainer(el) {
+        function isExcludedContainer(el, checkSiblings = true) {
             if (!el) return true;
             const group = el.closest('.select, [class*="select"], [class*="drop"], [class*="menu"], [class*="list"], ul, [role="listbox"], dialog, [role="dialog"], [class*="modal"], [class*="popup"], [class*="toast"], [class*="resume"]');
             if (group) {
                 const meta = `${group.id || ''} ${typeof group.className === 'string' ? group.className : ''} ${group.getAttribute('aria-label') || ''} ${group.getAttribute('data-name') || ''}`;
                 if (EXCLUDED_GROUP_META_RE.test(meta) && !TR_GROUP_META_RE.test(meta)) return true;
 
-                // Проверяем соседей в списке: отсекаем меню качества, скорости, сезонов и серий
-                const parent = el.parentElement;
-                if (parent && parent.children.length >= 2) {
-                    let checked = 0, noise = 0;
-                    for (const ch of parent.children) {
-                        if (checked >= 8) break;
-                        const t = getCleanLabel(ch);
-                        if (!t) continue;
-                        checked++;
-                        if (QUALITY_SPEED_RE.test(t) || SEASON_RE.test(t) || EPISODE_RE.test(t) || UI_NOISE_RE.test(t)) noise++;
+                // Проверяем соседей только внутри выпадающих списков (не для кнопок-триггеров верхней панели)
+                if (checkSiblings) {
+                    const parent = el.parentElement;
+                    if (parent && parent.children.length >= 2) {
+                        let checked = 0, noise = 0;
+                        for (const ch of parent.children) {
+                            if (checked >= 8) break;
+                            const t = getCleanLabel(ch);
+                            if (!t) continue;
+                            checked++;
+                            if (QUALITY_SPEED_RE.test(t) || SEASON_RE.test(t) || EPISODE_RE.test(t) || UI_NOISE_RE.test(t)) noise++;
+                        }
+                        if (checked >= 2 && noise / checked >= 0.6) return true;
                     }
-                    if (checked >= 2 && noise / checked >= 0.6) return true;
                 }
             }
             return false;
@@ -5851,7 +5878,7 @@
                     if (eN > 0) foundEpisode = eN;
                     if (sN > 0 || eN > 0) continue;
                 }
-                if (!foundTranslation && isLikelyTranslation(label) && !isExcludedContainer(el)) {
+                if (!foundTranslation && isLikelyTranslation(label) && !isExcludedContainer(el, true)) {
                     foundTranslation = label;
                 }
             }
@@ -5914,7 +5941,7 @@
                         if (eN > 0) foundEpisode = eN;
                         if (sN > 0 || eN > 0) continue;
                     }
-                    if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el)) {
+                    if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el, true)) {
                         const inMenuOrList = Boolean(el.closest('ul, [role="listbox"], [class*="select"], [class*="drop"], [class*="list"], [class*="menu"], [class*="translat" i], [class*="voice" i], [class*="audio" i]'));
                         if (inMenuOrList) {
                             foundTranslation = txt;
@@ -5941,7 +5968,7 @@
                             if (eN > 0) foundEpisode = eN;
                             if (sN > 0 || eN > 0) continue;
                         }
-                        if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el)) {
+                        if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el, false)) {
                             const cls = typeof el.className === 'string' ? el.className : '';
                             const looksLikePicker = Boolean(el.querySelector('svg, i, [class*="arrow"], [class*="caret"]')) ||
                                 /(?:select|drop|picker|translat|voice|audio|dub)/i.test(cls) ||
@@ -5968,7 +5995,7 @@
                 const id = cur.id || '';
                 if ((cls && AD_TOKEN_RE.test(cls)) || (id && AD_TOKEN_RE.test(id))) return true;
             }
-            if (v.duration > 0 && isFinite(v.duration) && v.duration < 60) return true;
+            if (v.duration > 0 && isFinite(v.duration) && v.duration < 45) return true;
             return false;
         }
 
