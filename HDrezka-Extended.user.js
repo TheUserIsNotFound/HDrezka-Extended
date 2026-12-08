@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.1.6
+// @version      5.1.7
 // @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended с синхронизацией озвучек и серий, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
 // @icon         https://static.hdrezka.ac/templates/hdrezka/images/favicon.ico
@@ -3176,7 +3176,7 @@
         const ruNonSub = nativeItems.find(el => {
             const lbl = (el.getAttribute('title') || el.textContent || '').trim();
             const isUa = detectUaTranslator(lbl, el);
-            const isSub = /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*|оригинал[а-яё]*|orig)(?![а-яёіїєґa-z0-9])/i.test(lbl);
+            const isSub = /(?<![а-яёіїєґa-z0-9])(?:суб|sub|subs|subtitles?|субтитр[а-яё]*|оригинал[а-яё]*|orig)(?![а-яёіїєґa-z0-9])/i.test(lbl);
             return !isUa && !isSub;
         });
         return (ruNonSub || nativeItems[0])?.getAttribute('data-translator_id') || 1;
@@ -4090,14 +4090,19 @@
 
     const GENERIC_TR_STOP = new Set([
         'дубляж', 'дублированный', 'дублированная', 'дуб', 'дб', 'пд', 'dub',
-        'многоголосый', 'многоголосая', 'двухголосый', 'двухголосая', 'одноголосый', 'одноголосая',
+        'многоголосый', 'многоголосая', 'многоголосный', 'многоголосная',
+        'двухголосый', 'двухголосая', 'двухголосный', 'двухголосная',
+        'одноголосый', 'одноголосая', 'одноголосный', 'одноголосная',
         'профессиональный', 'профессиональная', 'проф', 'любительский', 'любительская',
         'закадровый', 'закадровая', 'авторский', 'авторская', 'озвучка', 'озвучивание', 'перевод',
         'mvo', 'dvo', 'avo', 'lvo', 'vo', 'пм', 'пмз', 'двз',
         'студия', 'studio', 'официальный', 'официальная', 'оф', 'полный', 'полное', 'снг', 'рф',
-        'русский', 'русская', 'рус', 'укр', 'ua', 'украинский', 'украинская', 'український', 'українська',
-        'субтитры', 'суб', 'sub', 'оригинал', 'оригинальный', 'оригинальная', 'orig', 'original',
-        'english', 'eng', 'версия', 'реж', 'режиссерская', 'расширенная', 'extended', 'uncensored', 'без', 'цензуры'
+        'русский', 'русская', 'русские', 'рус',
+        'укр', 'ua', 'украинский', 'украинская', 'украинские', 'український', 'українська', 'українські',
+        'субтитры', 'суб', 'sub', 'subs', 'subtitle', 'subtitles',
+        'оригинал', 'оригинальный', 'оригинальная', 'orig', 'original',
+        'английский', 'английская', 'английские', 'english', 'eng',
+        'версия', 'реж', 'режиссерская', 'расширенная', 'extended', 'uncensored', 'без', 'цензуры'
     ]);
 
     const CYR_TO_LAT = {
@@ -4170,26 +4175,28 @@
         return parts.join(' ');
     }
 
-    function detectUaTranslator(raw, el = null) {
-        const s = String(raw || '');
-        if (/(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(s)) return true;
-        if (s.includes('🇺🇦') || /[іїєґ]/i.test(s)) return true;
-        const imgMeta = getImgLangMeta(el);
-        if (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ua|ukr|ukrainian|укр|україн[а-яёіїєґ]*|украин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta)) return true;
-        return false;
-    }
-
     function detectOtherLangTag(raw, el = null) {
         const s = String(raw || '');
         const imgMeta = getImgLangMeta(el);
-        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇰🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:kz|kaz(?:akh)?|каз[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'kz';
-        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇺🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:uz|uzb(?:ek)?|узб[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'uz';
-        if (/(?<![а-яёіїєґa-z0-9])(?:бел(?:орус|арус)[а-яё]*|belarus[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇧🇾') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:by|bel(?:arus)?|бел(?:орус|арус)[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'by';
-        if (/(?<![а-яёіїєґa-z0-9])(?:грузин[а-яё]*|georgian)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇬🇪') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ge|geo|georgian|грузин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'ge';
-        if (/(?<![а-яёіїєґa-z0-9])(?:армян[а-яё]*|armenian)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇦🇲') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:am|arm|armenian|армян[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'am';
+        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh(?:stan)?)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇰🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:kz|kaz(?:akh(?:stan)?)?|каз[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'kz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek(?:istan)?)?)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇺🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:uz|uzb(?:ek(?:istan)?)?|узб[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'uz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:бел(?:орус|арус)[а-яёіїєґ]*|belarus[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇧🇾') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:by|bel(?:arus[a-z]*)?|бел(?:орус|арус)[а-яёіїєґ]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'by';
+        if (/(?<![а-яёіїєґa-z0-9])(?:грузин[а-яё]*|georgia[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇬🇪') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ge|geo|georgia[a-z]*|грузин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'ge';
+        if (/(?<![а-яёіїєґa-z0-9])(?:армян[а-яё]*|armenia[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇦🇲') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:am|arm|armenia[a-z]*|армян[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'am';
         if (/(?<![а-яёіїєґa-z0-9])(?:азерб[а-яё]*|azerbaijan[a-z]*)(?![а-яёіїєґa-z0-9])/i.test(s) || s.includes('🇦🇿') || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:az|aze|azerbaijan[a-z]*|азерб[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'az';
         if (/(?<![а-яёіїєґa-z0-9])татар[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(s) || (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:tt|tatar|татар[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta))) return 'tt';
         return '';
+    }
+
+    function detectUaTranslator(raw, el = null, otherLang = null) {
+        const s = String(raw || '');
+        if (/(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrain(?:e|ian)|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(s)) return true;
+        if (s.includes('🇺🇦')) return true;
+        const resolvedOther = otherLang !== null ? otherLang : detectOtherLangTag(s, el);
+        if (!resolvedOther && /[іїєґ]/i.test(s)) return true;
+        const imgMeta = getImgLangMeta(el);
+        if (imgMeta && /(?<![а-яёіїєґa-z0-9])(?:ua|ukr|ukrain(?:e|ian)|укр|україн[а-яёіїєґ]*|украин[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(imgMeta)) return true;
+        return false;
     }
 
     function normalizeTranslatorStr(raw) {
@@ -4219,6 +4226,8 @@
         const rawLat = translitCanonical(studioStr);
         const latTokens = rawLat ? Array.from(new Set(rawLat.split(' ').filter(w => w.length >= 2))) : [];
         const lat = latTokens.length ? latTokens.join(' ') : rawLat;
+        const otherLang = detectOtherLangTag(s, el);
+        const isUa = detectUaTranslator(s, el, otherLang);
         return {
             raw: s,
             norm,
@@ -4227,10 +4236,10 @@
             lat,
             latNoSpace: lat.replace(/\s+/g, ''),
             latTokens,
-            otherLang: detectOtherLangTag(s, el),
-            isUa: detectUaTranslator(s, el),
-            isSub: /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(s),
-            isOrig: /(?<![а-яёіїєґa-z0-9])(?:оригинал[а-яё]*|orig(?:inal)?|english|eng)(?![а-яёіїєґa-z0-9])/i.test(s),
+            otherLang,
+            isUa,
+            isSub: /(?<![а-яёіїєґa-z0-9])(?:суб|sub|subs|subtitles?|субтитр[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isOrig: /(?<![а-яёіїєґa-z0-9])(?:оригинал[а-яё]*|orig(?:inal)?|english|eng|английск[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(s),
             isDub: /(?<![а-яёіїєґa-z0-9])(?:дублирован[а-яё]*|дубляж|дуб|дб|пд|dub)(?![а-яёіїєґa-z0-9])/i.test(s),
             isMvo: /(?<![а-яёіїєґa-z0-9])(?:многоголос[а-яё]*|профессиональн[а-яё]*|закадров[а-яё]*|mvo|пм|пмз)(?![а-яёіїєґa-z0-9])/i.test(s),
             isDvo: /(?<![а-яёіїєґa-z0-9])(?:двухголос[а-яё]*|dvo|двз)(?![а-яёіїєґa-z0-9])/i.test(s),
@@ -4329,7 +4338,10 @@
                 }
             } else {
                 // У балансера указана студия, которой нет среди студий на Rezka — аккуратный откат по типу/языку
-                if (inp.isDub && it.isDub && it.studio.length === 0) score = 52;
+                if (inp.isOrig && it.isOrig) score = 54;
+                else if (inp.isSub && it.isSub) score = it.isOrig ? 52 : 54;
+                else if (inp.isSub && it.isOrig) score = 50;
+                else if (inp.isDub && it.isDub && it.studio.length === 0) score = 52;
                 else if (inp.isDvo && it.isDvo && it.studio.length === 0) score = 50;
                 else if (inp.isMvo && it.isMvo && it.studio.length === 0) score = 50;
                 else if (inp.isAvo && it.isAvo && it.studio.length === 0) score = 50;
@@ -5360,6 +5372,7 @@
                         if(switched){
                             P.translation="";
                             P.playing=false;
+                            hasRealPlay=false;
                             bridgeConnected=false;
                             emitProgress("update",true,true);
                         }
@@ -5382,7 +5395,7 @@
                 if(info.season&&info.season!==P.season){P.season=info.season;changed=true;}
                 if(info.episode&&info.episode!==P.episode){P.episode=info.episode;changed=true;}
                 if(info.translation&&info.translation!==P.translation){P.translation=info.translation;changed=true;}
-                if(info.time!==null&&info.time!==undefined){P.time=info.time;}
+                if(info.time!==null&&info.time!==undefined&&(info.time>0||evName!=="update"||P.time===0)){P.time=info.time;}
                 if(info.duration&&info.duration>0){P.duration=info.duration;}
                 if(evName==="play"){
                     P.playing=true;hasRealPlay=true;
@@ -5828,7 +5841,7 @@
                 episode: needSeriesScan ? state.episode : 0,
                 translation: state.translation,
                 playing: state.playing,
-                time: Math.round(state.time || 0),
+                time: state.time > 0 ? Math.round(state.time) : null,
                 duration: Math.round(state.duration || 0)
             };
             try {
