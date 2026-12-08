@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.1.3
-// @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
+// @version      5.1.4
+// @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended с синхронизацией озвучек и серий, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
 // @icon         https://static.hdrezka.ac/templates/hdrezka/images/favicon.ico
 // @homepageURL  https://github.com/TheUserIsNotFound/HDrezka-Extended
@@ -16,6 +16,20 @@
 // @exclude      http*://*.local/*
 // @match        *://tapeop.dev/*
 // @match        *://www.tapeop.dev/*
+// @match        *://stravers.live/*
+// @match        *://*.stravers.live/*
+// @match        *://obrut.show/*
+// @match        *://*.obrut.show/*
+// @match        *://kurolesya.link/*
+// @match        *://*.kurolesya.link/*
+// @match        *://tv-1-kinoserial.net/*
+// @match        *://*.tv-1-kinoserial.net/*
+// @match        *://datavex.ws/*
+// @match        *://*.datavex.ws/*
+// @match        *://horsez.org/*
+// @match        *://*.horsez.org/*
+// @match        *://kodikplayer.com/*
+// @match        *://*.kodikplayer.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -32,6 +46,17 @@
 
     const HOST = location.hostname || '';
     const IS_EXT_PLAYER_HOST = /(^|\.)tapeop\.dev$/i.test(HOST);
+    const IS_REZKA = !IS_EXT_PLAYER_HOST && (
+        /(^|\.)(?:hd)?rezka/i.test(HOST) ||
+        /(^|\.)(?:rezkify|rezkery)\.com$/i.test(HOST)
+    );
+    if (!IS_REZKA && !IS_EXT_PLAYER_HOST) {
+        if (window.self === window.top) return;
+        const balCtx = detectExtPlayerBalancerContext();
+        if (balCtx) initBalancerBridge(balCtx);
+        return;
+    }
+
     const EXT_PLAYER_ORIGINS = new Set(['https://tapeop.dev', 'https://www.tapeop.dev']);
 
     const STORAGE_KEY = 'hdrezka_extended_settings';
@@ -4294,23 +4319,27 @@
         if (!data || !extPlayerRuntime.installed || extPlayerRuntime.activeTab !== 'ext') return;
         const tp = extPlayerRuntime.progress;
         let stateChanged = false;
+        let tooltipNeedsRefresh = false;
 
         if (data.resetTranslation) {
             tp.translation = '';
             tp.matchedTranslatorId = null;
             tp.matchedTranslatorLabel = '';
             tp.hasExplicitTranslation = false;
+            tooltipNeedsRefresh = true;
         }
 
         if (typeof data.season === 'number' && data.season > 0 && tp.season !== data.season) {
             tp.season = data.season;
             tp.hasExplicitEpisode = true;
             stateChanged = true;
+            tooltipNeedsRefresh = true;
         }
         if (typeof data.episode === 'number' && data.episode > 0 && tp.episode !== data.episode) {
             tp.episode = data.episode;
             tp.hasExplicitEpisode = true;
             stateChanged = true;
+            tooltipNeedsRefresh = true;
         }
         if (typeof data.translation === 'string' && data.translation.trim() && tp.translation !== data.translation.trim()) {
             tp.translation = data.translation.trim();
@@ -4318,14 +4347,19 @@
             const matched = matchRezkaTranslator(tp.translation);
             const nextId = matched ? matched.id : null;
             const nextLabel = matched ? matched.label : '';
-            if (tp.matchedTranslatorId !== nextId) {
+            if (tp.matchedTranslatorId !== nextId || tp.matchedTranslatorLabel !== nextLabel) {
                 tp.matchedTranslatorId = nextId;
                 tp.matchedTranslatorLabel = nextLabel;
+                tooltipNeedsRefresh = true;
                 if (settings.extPlayerSyncTranslator) stateChanged = true;
             }
         }
         if (typeof data.time === 'number' && data.time >= 0) tp.time = data.time;
         if (typeof data.duration === 'number' && data.duration > 0) tp.duration = data.duration;
+
+        if (tooltipNeedsRefresh && typeof watchLaterRuntime.refreshTooltip === 'function') {
+            watchLaterRuntime.refreshTooltip();
+        }
 
         if (data.event === 'play') {
             tp.playing = true;
@@ -4522,7 +4556,6 @@
             box.className = 'hde-player-box';
             const iframe = document.createElement('iframe');
             iframe.className = 'hde-iframe';
-            iframe.allowFullscreen = true;
             iframe.allow = 'autoplay; fullscreen; encrypted-media';
             iframe.src = 'about:blank';
             box.appendChild(iframe);
@@ -5118,7 +5151,8 @@
                 P_ORIGIN=String(D.parentOrigin);
             }
             var P={playing:false,season:0,episode:0,time:0,duration:0,translation:""};
-            var lastEmitTs=0,interactTimer=null,hasRealPlay=false,lastBalSrc="",balWatchScheduled=false;
+            var lastEmitTs=0,interactTimer=null,hasRealPlay=false,bridgeConnected=false,lastBalSrc="",balWatchScheduled=false;
+            var frameTag=D.isSeries?"hde_bal_frame:1":"hde_bal_frame:0";
 
             function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
             function buildUrl(p){var u=new URL("https://api.kinobox.tv/api/players");for(var k in p)if(p[k]!==undefined&&p[k]!==null&&String(p[k]).trim()!=="")u.searchParams.set(k,String(p[k]).trim());return u.toString();}
@@ -5159,6 +5193,9 @@
             function watchBalancerSrcSwitch(){
                 balWatchScheduled=false;
                 var frames=document.querySelectorAll("iframe"),mainFrame=null,mainIsBig=false;
+                for(var j=0;j<frames.length;j++){
+                    if(frames[j].name!==frameTag)frames[j].name=frameTag;
+                }
                 if(frames.length===1){
                     var s0=frames[0].getAttribute("src")||"";
                     if(s0&&s0!=="about:blank")mainFrame=frames[0];
@@ -5180,6 +5217,7 @@
                         if(switched){
                             P.translation="";
                             P.playing=false;
+                            bridgeConnected=false;
                             emitProgress("update",true,true);
                         }
                     }
@@ -5272,6 +5310,19 @@
                     return;
                 }
                 if(!d||ev.source===window.parent)return;
+                if(d&&d.type==="hde-bal-state"){
+                    bridgeConnected=true;
+                    if(interactTimer){clearTimeout(interactTimer);interactTimer=null;}
+                    var balEv=d.event==="hello"?"update":(d.event||"update");
+                    applyExtracted({
+                        season:toInt(d.season),
+                        episode:toInt(d.episode),
+                        translation:cleanTr(d.translation),
+                        time:toSec(d.time),
+                        duration:toSec(d.duration)||0
+                    },balEv,false);
+                    return;
+                }
                 if(typeof d==="string"){
                     if(d[0]==="{"){try{d=JSON.parse(d);}catch(e){return;}}
                     else return;
@@ -5300,7 +5351,7 @@
             }catch(e){}
             window.addEventListener("blur",function(){
                 setTimeout(function(){
-                    if(hasRealPlay||document.getElementById("hde-empty-notice"))return;
+                    if(hasRealPlay||bridgeConnected||document.getElementById("hde-empty-notice"))return;
                     var act=document.activeElement;
                     if(act&&act.tagName==="IFRAME"){
                         var urlInfo=parseUrlParams(act.src||"");
@@ -5308,7 +5359,7 @@
                         if(!interactTimer){
                             interactTimer=setTimeout(function(){
                                 interactTimer=null;
-                                if(!hasRealPlay&&!document.getElementById("hde-empty-notice")&&document.visibilityState!=="hidden"){
+                                if(!hasRealPlay&&!bridgeConnected&&!document.getElementById("hde-empty-notice")&&document.visibilityState!=="hidden"){
                                     P.playing=true;
                                     emitProgress("interact",true,false);
                                 }
@@ -5484,6 +5535,368 @@
         else init();
     }
 
+    // =========================================================================
+    // 15. СЕНСОР ВНУТРИ БАЛАНСЕРОВ (ТОЧЕЧНЫЕ ДОМЕНЫ + ANCESTOR ORIGINS)
+    // =========================================================================
+    function detectExtPlayerBalancerContext() {
+        const extPlayerOriginRe = /^https:\/\/(?:www\.)?tapeop\.dev$/i;
+        let targetOrigin = '';
+        let depth = 0;
+
+        try {
+            const ao = location.ancestorOrigins;
+            if (ao && ao.length > 0) {
+                for (let i = 0; i < ao.length; i++) {
+                    if (extPlayerOriginRe.test(ao[i])) {
+                        targetOrigin = ao[i];
+                        depth = i;
+                        break;
+                    }
+                }
+                if (!targetOrigin) return null;
+            }
+        } catch {}
+
+        if (!targetOrigin) {
+            const ref = document.referrer || '';
+            const refM = ref.match(/^(https:\/\/(?:www\.)?tapeop\.dev)(?:\/|$)/i);
+            if (refM) {
+                targetOrigin = refM[1];
+                depth = 0;
+            } else if (/^hde_bal_frame(?::[01])?$/.test(window.name || '')) {
+                targetOrigin = 'https://tapeop.dev';
+                depth = 0;
+            } else {
+                return null;
+            }
+        }
+
+        const nameM = String(window.name || '').match(/^hde_bal_frame:([01])$/);
+        const isSeries = nameM ? nameM[1] === '1' : null;
+        return { targetOrigin, depth, isSeries };
+    }
+
+    function initBalancerBridge(balCtx) {
+        const needSeriesScan = balCtx.isSeries !== false;
+        const targetOrigin = balCtx.targetOrigin || 'https://tapeop.dev';
+        let targetWin = window.parent;
+        try {
+            for (let i = 0; i < (balCtx.depth || 0); i++) {
+                if (targetWin && targetWin.parent && targetWin.parent !== targetWin) {
+                    targetWin = targetWin.parent;
+                }
+            }
+        } catch {}
+
+        const state = { season: 0, episode: 0, translation: '', playing: false, time: 0, duration: 0 };
+        let lastSentSig = '';
+        let lastTimeSentTs = 0;
+        let lastFullScanTs = 0;
+
+        const SEASON_RE = /(?:^|[\s(])(?:сезон|season)\s*(\d{1,3})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,3})(?:-?[йя])?\s*(?:сезон|season)(?![а-яёіїєґa-z0-9])/i;
+        const EPISODE_RE = /(?:^|[\s(])(?:серия|эпизод|episode|ep\.?)\s*(\d{1,4})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,4})(?:-?[йя])?\s*(?:серия|эпизод|episode)(?![а-яёіїєґa-z0-9])/i;
+        const AD_TOKEN_RE = /(?:^|[\s_-])(?:ad|ads|adv|advert|advertising|vast|vpaid|preroll|midroll|postroll|promo|sponsor|commercial)(?:$|[\s_-])/i;
+
+        const parseNum = (txt, re) => {
+            const m = String(txt || '').match(re);
+            if (!m) return 0;
+            const raw = m[1] || m[2] || m[3] || '';
+            const n = parseInt(raw, 10);
+            return (n > 0 && n < 5000) ? n : 0;
+        };
+
+        const isNoiseLabel = (s) => /^(?:\d{3,4}p|4k|uhd|hdr|auto|авто|0\.[257]+x|1(?:\.0)?x|1\.[257]+x|2(?:\.0)?x|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s);
+
+        const isLikelyTranslation = (s) => {
+            if (!s || s.length < 2 || s.length > 65 || isNoiseLabel(s)) return false;
+            if (/^\d+$/.test(s)) return false;
+            if (/^(?:сезон|season|серия|episode|качество|quality|скорость|speed|субтитры\s*:?\s*выкл|выкл|off|none|нет|поделиться|настройки|settings|fullscreen|плей|пауза|трейлер|trailer)$/i.test(s)) return false;
+            if (SEASON_RE.test(s) || EPISODE_RE.test(s)) return false;
+            return true;
+        };
+
+        const hasStudioOrDubKeyword = (s) => /(?:дубляж|дублирован|укр\.\s*дуб|многоголос|двухголос|одноголос|закадр|авторск|студия|studio|озвуч|перевод|оригинал|субтитр|украин|казах|узбек|lostfilm|red\s*head|rhs|кубик|hdrezka|tvshows|newstudio|alexfilm|coldfilm|jaskier|viruse|vitation|левитац|anilibria|anidub|пифагор|банда|flarrow|гоблин|goblin|гаврилов|володарск|живов|дольск|антонов|гланц|кашкин|визгунов|есарев|кураж)/i.test(s);
+
+        function getCleanLabel(el) {
+            if (!el) return '';
+            const clone = el.cloneNode(true);
+            clone.querySelectorAll('.uhd, [class*="uhd"], [class*="badge"], [class*="quality"], svg, i').forEach(n => n.remove());
+            return (clone.textContent || '')
+                .replace(/(?<![а-яёіїєґa-z0-9])(?:4k|uhd|hdr10\+?|hdr|2160p|1080p|720p)(?![а-яёіїєґa-z0-9])/gi, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function isElementVisible(el) {
+            if (!el || !el.getBoundingClientRect) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const cs = window.getComputedStyle(el);
+            return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0;
+        }
+
+        function sendState(eventName = 'update', force = false) {
+            const sig = `${state.season}|${state.episode}|${state.translation}|${state.playing ? 1 : 0}`;
+            const now = Date.now();
+            if (!force && eventName === 'time' && now - lastTimeSentTs < 5000) return;
+            if (!force && eventName !== 'time' && sig === lastSentSig) return;
+            lastSentSig = sig;
+            if (eventName === 'time') lastTimeSentTs = now;
+
+            const payload = {
+                type: 'hde-bal-state',
+                event: eventName,
+                season: needSeriesScan ? state.season : 0,
+                episode: needSeriesScan ? state.episode : 0,
+                translation: state.translation,
+                playing: state.playing,
+                time: Math.round(state.time || 0),
+                duration: Math.round(state.duration || 0)
+            };
+            try {
+                if (targetWin && targetWin !== window.self) {
+                    targetWin.postMessage(payload, targetOrigin);
+                }
+            } catch {}
+        }
+
+        function scanUrl() {
+            try {
+                const u = new URL(location.href);
+                if (needSeriesScan) {
+                    const s = parseNum(u.searchParams.get('season') || u.searchParams.get('s') || '', /^(\d+)$/);
+                    const e = parseNum(u.searchParams.get('episode') || u.searchParams.get('e') || u.searchParams.get('seria') || '', /^(\d+)$/);
+                    if (s > 0) state.season = s;
+                    if (e > 0) state.episode = e;
+                }
+                const t = (u.searchParams.get('translation') || u.searchParams.get('voice') || '').trim();
+                if (isLikelyTranslation(t)) state.translation = t;
+            } catch {}
+        }
+
+        function scanDom(fastOnly = false) {
+            let foundSeason = 0;
+            let foundEpisode = 0;
+            let foundTranslation = '';
+
+            // 1. Точный приоритет для Alloha и похожих плееров (.select__drop-item.active / data-id^="t")
+            const activeDropItems = document.querySelectorAll(
+                '.select__drop-item.active, .select__drop-item.selected, ' +
+                'button.active[data-id^="t"], [data-id^="t"].active, [data-id^="t"].selected'
+            );
+            for (const el of activeDropItems) {
+                const dataId = el.getAttribute('data-id') || '';
+                const label = getCleanLabel(el);
+                if (!label) continue;
+
+                if (/^t\d+/i.test(dataId)) {
+                    if (isLikelyTranslation(label)) foundTranslation = label;
+                    continue;
+                }
+                if (needSeriesScan) {
+                    const sN = parseNum(label, SEASON_RE);
+                    const eN = parseNum(label, EPISODE_RE);
+                    if (sN > 0) foundSeason = sN;
+                    if (eN > 0) foundEpisode = eN;
+                    if (sN > 0 || eN > 0) continue;
+                }
+                if (!foundTranslation && isLikelyTranslation(label) && hasStudioOrDubKeyword(label)) {
+                    foundTranslation = label;
+                }
+            }
+
+            // 2. Нативные <select> (Kodik, Videoseed, Collaps, Turbo)
+            for (const sel of document.querySelectorAll('select')) {
+                const opt = sel.options?.[sel.selectedIndex];
+                const optText = getCleanLabel(opt);
+                if (!optText) continue;
+
+                const meta = `${sel.name || ''} ${sel.id || ''} ${sel.className || ''} ${sel.getAttribute('aria-label') || ''}`.toLowerCase();
+                const allOptsText = Array.from(sel.options || []).slice(0, 6).map(o => o.textContent || '').join(' ');
+
+                if (needSeriesScan && !foundSeason && (/season|сезон/.test(meta) || /сезон|season/i.test(allOptsText))) {
+                    const n = parseNum(optText, SEASON_RE) || parseNum(optText, /(\d{1,3})/);
+                    if (n > 0) foundSeason = n;
+                    continue;
+                }
+                if (needSeriesScan && !foundEpisode && (/episode|seria|сери/.test(meta) || /сери|episode/i.test(allOptsText))) {
+                    const n = parseNum(optText, EPISODE_RE) || parseNum(optText, /(\d{1,4})/);
+                    if (n > 0) foundEpisode = n;
+                    continue;
+                }
+                if (!foundTranslation && (/translat|voice|audio|dub|озвуч|перевод/.test(meta) || hasStudioOrDubKeyword(allOptsText)) && isLikelyTranslation(optText)) {
+                    foundTranslation = optText;
+                }
+            }
+
+            const stillMissing = () => !foundTranslation || (needSeriesScan && (!foundSeason || !foundEpisode));
+
+            if (!fastOnly && stillMissing()) {
+                lastFullScanTs = Date.now();
+
+                // 3. Другие активные/выбранные пункты
+                const activeEls = document.querySelectorAll(
+                    '.active, .selected, [aria-selected="true"], [data-active="true"], [class*="--active"], [class*="_active"]'
+                );
+                for (const el of activeEls) {
+                    if (el.children.length > 3) continue;
+                    const txt = getCleanLabel(el);
+                    if (!txt || txt.length > 65) continue;
+
+                    if (needSeriesScan) {
+                        const seCombo = txt.match(/\bS(\d{1,2})\s*E(\d{1,4})\b/i);
+                        if (seCombo) {
+                            const s = parseInt(seCombo[1], 10);
+                            const e = parseInt(seCombo[2], 10);
+                            if (!foundSeason && s > 0 && s < 500) foundSeason = s;
+                            if (!foundEpisode && e > 0 && e < 5000) foundEpisode = e;
+                            continue;
+                        }
+                        const sN = !foundSeason ? parseNum(txt, SEASON_RE) : 0;
+                        const eN = !foundEpisode ? parseNum(txt, EPISODE_RE) : 0;
+                        if (sN > 0) foundSeason = sN;
+                        if (eN > 0) foundEpisode = eN;
+                        if (sN > 0 || eN > 0) continue;
+                    }
+                    if (!foundTranslation && isLikelyTranslation(txt)) {
+                        const inTrContainer = Boolean(el.closest('[class*="translat" i], [class*="voice" i], [class*="audio" i], [class*="dub" i], [class*="studio" i], [id*="translat" i], [id*="voice" i]'));
+                        if (inTrContainer || hasStudioOrDubKeyword(txt)) {
+                            foundTranslation = txt;
+                        }
+                    }
+                }
+
+                // 4. Резерв: видимые кнопки-заголовки в верхней части плеера (вне выпадающих списков)
+                if (stillMissing()) {
+                    const triggers = document.querySelectorAll('button, [role="button"], [class*="current"], [class*="selected"]');
+                    for (const el of triggers) {
+                        if (el.classList.contains('select__drop-item')) continue;
+                        if (el.closest('.baron__scroller, [class*="drop"], [class*="dropdown-list"], ul')) continue;
+                        if (!isElementVisible(el)) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.top > 130) continue;
+                        const txt = getCleanLabel(el);
+                        if (!txt || txt.length > 65) continue;
+
+                        if (needSeriesScan) {
+                            const sN = !foundSeason ? parseNum(txt, SEASON_RE) : 0;
+                            const eN = !foundEpisode ? parseNum(txt, EPISODE_RE) : 0;
+                            if (sN > 0) foundSeason = sN;
+                            if (eN > 0) foundEpisode = eN;
+                            if (sN > 0 || eN > 0) continue;
+                        }
+                        if (!foundTranslation && isLikelyTranslation(txt) && hasStudioOrDubKeyword(txt)) {
+                            foundTranslation = txt;
+                        }
+                    }
+                }
+            }
+
+            let changed = false;
+            if (needSeriesScan && foundSeason > 0 && state.season !== foundSeason) { state.season = foundSeason; changed = true; }
+            if (needSeriesScan && foundEpisode > 0 && state.episode !== foundEpisode) { state.episode = foundEpisode; changed = true; }
+            if (foundTranslation && state.translation !== foundTranslation) { state.translation = foundTranslation; changed = true; }
+            if (changed) sendState('update', true);
+        }
+
+        function isAdVideo(v) {
+            if (!v) return true;
+            for (let cur = v, depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 7; cur = cur.parentElement, depth++) {
+                const cls = typeof cur.className === 'string' ? cur.className : '';
+                const id = cur.id || '';
+                if ((cls && AD_TOKEN_RE.test(cls)) || (id && AD_TOKEN_RE.test(id))) return true;
+            }
+            if (v.duration > 0 && isFinite(v.duration) && v.duration < 60) return true;
+            return false;
+        }
+
+        function isPlaybackUiNoise(mutations) {
+            const noiseSel = '[class*="progress" i], [class*="time" i], [class*="seek" i], [class*="buffer" i], [class*="volume" i], [class*="subtitle" i], [class*="caption" i]';
+            for (let i = 0; i < mutations.length; i++) {
+                const t = mutations[i].target;
+                const el = t && (t.nodeType === 1 ? t : t.parentElement);
+                if (!el || !el.closest(noiseSel)) return false;
+            }
+            return true;
+        }
+
+        document.addEventListener('loadedmetadata', (e) => {
+            const v = e.target;
+            if (!v || v.tagName !== 'VIDEO' || isAdVideo(v)) return;
+            if (v.duration > 0 && isFinite(v.duration)) state.duration = v.duration;
+            scanDom(false);
+        }, true);
+
+        document.addEventListener('play', (e) => {
+            const v = e.target;
+            if (!v || v.tagName !== 'VIDEO' || isAdVideo(v)) return;
+            state.playing = true;
+            if (v.currentTime > 0) state.time = v.currentTime;
+            if (v.duration > 0 && isFinite(v.duration)) state.duration = v.duration;
+            scanDom(false);
+            sendState('play', true);
+        }, true);
+
+        document.addEventListener('pause', (e) => {
+            const v = e.target;
+            if (!v || v.tagName !== 'VIDEO' || isAdVideo(v)) return;
+            state.playing = false;
+            if (v.currentTime > 0) state.time = v.currentTime;
+            sendState('pause', true);
+        }, true);
+
+        document.addEventListener('timeupdate', (e) => {
+            const v = e.target;
+            if (!v || v.tagName !== 'VIDEO' || v.paused || isAdVideo(v)) return;
+            if (v.currentTime > 0) state.time = v.currentTime;
+            if (v.duration > 0 && isFinite(v.duration)) state.duration = v.duration;
+            if (!state.playing && v.currentTime > 1) {
+                state.playing = true;
+                scanDom(false);
+                sendState('play', true);
+            } else {
+                sendState('time', false);
+            }
+        }, true);
+
+        let scanTimer = null;
+        const scheduleScan = (fromMutation = false) => {
+            if (scanTimer) return;
+            const delay = (fromMutation && state.playing) ? 1200 : 220;
+            const fastOnly = Boolean(fromMutation && state.playing && (
+                (!needSeriesScan && state.translation) ||
+                (Date.now() - lastFullScanTs < 10000)
+            ));
+            scanTimer = setTimeout(() => {
+                scanTimer = null;
+                scanDom(fastOnly);
+            }, delay);
+        };
+
+        scanUrl();
+        sendState('hello', true);
+
+        const startDomWatch = () => {
+            scanDom(false);
+            if (typeof MutationObserver === 'function' && document.body) {
+                new MutationObserver((mutations) => {
+                    if (isPlaybackUiNoise(mutations)) return;
+                    scheduleScan(true);
+                }).observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['class', 'aria-selected', 'data-active']
+                });
+            }
+            document.addEventListener('click', () => { setTimeout(() => scanDom(false), 120); setTimeout(() => scanDom(false), 500); }, true);
+            document.addEventListener('change', () => scheduleScan(false), true);
+        };
+
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startDomWatch, { once: true });
+        else startDomWatch();
+    }
+
     function injectPageScript(code) {
         const target = document.head || document.documentElement;
         if (!target) return false;
@@ -5494,9 +5907,3 @@
         return true;
     }
 })();
-
-
-
-
-
- 
