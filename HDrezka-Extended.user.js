@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.1.4
+// @version      5.1.5
 // @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended с синхронизацией озвучек и серий, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
 // @icon         https://static.hdrezka.ac/templates/hdrezka/images/favicon.ico
@@ -3175,7 +3175,7 @@
             .filter(el => el.id !== 'hde-translator-ext');
         const ruNonSub = nativeItems.find(el => {
             const lbl = (el.getAttribute('title') || el.textContent || '').trim();
-            const isUa = /(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(lbl) || Boolean(el.querySelector('img[src*="ua"]'));
+            const isUa = detectUaTranslator(lbl, el);
             const isSub = /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*|оригинал[а-яё]*|orig)(?![а-яёіїєґa-z0-9])/i.test(lbl);
             return !isUa && !isSub;
         });
@@ -4070,8 +4070,9 @@
     // 10. ПЛЕЕР HDREZKA EXTENDED, АВТОСОХРАНЕНИЕ В /continue/ И МАТЧЕР ОЗВУЧЕК
     // =========================================================================
     const STUDIO_ALIASES = [
+        [/(?<![а-яёіїєґa-z0-9])hdrezka\s+в\s+кубе(?:\s*\(?\s*kubik[³3]?\s*\)?)?(?![а-яёіїєґa-z0-9])/gi, 'кубик в кубе'],
+        [/(?<![а-яёіїєґa-z0-9])(?:квк|кубик\s*в\s*кубе|kubik[³3]?)(?![а-яёіїєґa-z0-9])/gi, 'кубик в кубе'],
         [/(?<![а-яёіїєґa-z0-9])(?:rhs|ред\s*хед(?:\s*саунд)?|red\s*head\s*sound)(?![а-яёіїєґa-z0-9])/gi, 'red head sound'],
-        [/(?<![а-яёіїєґa-z0-9])(?:квк|кубик\s*в\s*кубе|kubik)(?![а-яёіїєґa-z0-9])/gi, 'кубик в кубе'],
         [/(?<![а-яёіїєґa-z0-9])(?:лостфильм|lost\s*film)(?![а-яёіїєґa-z0-9])/gi, 'lostfilm'],
         [/(?<![а-яёіїєґa-z0-9])(?:ньюстудио|new\s*studio)(?![а-яёіїєґa-z0-9])/gi, 'newstudio'],
         [/(?<![а-яёіїєґa-z0-9])(?:алексфильм|alex\s*film)(?![а-яёіїєґa-z0-9])/gi, 'alexfilm'],
@@ -4084,26 +4085,102 @@
         [/(?<![а-яёіїєґa-z0-9])(?:анилибрия|ani\s*libria)(?![а-яёіїєґa-z0-9])/gi, 'anilibria'],
         [/(?<![а-яёіїєґa-z0-9])(?:студийная\s*банда|studio\s*band)(?![а-яёіїєґa-z0-9])/gi, 'студийная банда'],
         [/(?<![а-яёіїєґa-z0-9])(?:фларроу|flarrow\s*films?)(?![а-яёіїєґa-z0-9])/gi, 'flarrow films'],
-        [/(?<![а-яёіїєґa-z0-9])пифагор(?![а-яёіїєґa-z0-9])/gi, 'пифагор'],
-        [/(?<![а-яёіїєґa-z0-9])мосфильм(?![а-яёіїєґa-z0-9])/gi, 'мосфильм'],
-        [/(?<![а-яёіїєґa-z0-9])невафильм(?![а-яёіїєґa-z0-9])/gi, 'невафильм'],
         [/(?<![а-яёіїєґa-z0-9])(?:hdrezka\s*st\.?|hdrezka\s*studio|hdrezka|резка)(?![а-яёіїєґa-z0-9])/gi, 'hdrezka']
     ];
 
     const GENERIC_TR_STOP = new Set([
-        'дубляж', 'многоголосый', 'двухголосый', 'одноголосый', 'профессиональный', 'проф',
-        'любительский', 'закадровый', 'авторский', 'озвучка', 'озвучивание', 'перевод',
-        'студия', 'studio', 'официальный', 'официальная', 'русский', 'русская', 'рус',
-        'укр', 'ua', 'украинский', 'украинская', 'український', 'українська', 'дуб',
-        'субтитры', 'суб', 'sub', 'оригинал', 'оригинальный', 'orig'
+        'дубляж', 'дублированный', 'дублированная', 'дуб', 'дб', 'пд', 'dub',
+        'многоголосый', 'многоголосая', 'двухголосый', 'двухголосая', 'одноголосый', 'одноголосая',
+        'профессиональный', 'профессиональная', 'проф', 'любительский', 'любительская',
+        'закадровый', 'закадровая', 'авторский', 'авторская', 'озвучка', 'озвучивание', 'перевод',
+        'mvo', 'dvo', 'avo', 'lvo', 'vo', 'пм', 'пмз', 'двз',
+        'студия', 'studio', 'официальный', 'официальная', 'оф', 'полный', 'полное', 'снг', 'рф',
+        'русский', 'русская', 'рус', 'укр', 'ua', 'украинский', 'украинская', 'український', 'українська',
+        'субтитры', 'суб', 'sub', 'оригинал', 'оригинальный', 'оригинальная', 'orig', 'original',
+        'english', 'eng', 'версия', 'реж', 'режиссерская', 'расширенная', 'extended', 'uncensored', 'без', 'цензуры'
     ]);
 
-    function detectOtherLangTag(raw) {
+    const CYR_TO_LAT = {
+        а: 'a', б: 'b', в: 'v', г: 'g', ґ: 'g', д: 'd', е: 'e', ё: 'e', є: 'e',
+        ж: 'zh', з: 'z', и: 'i', і: 'i', ї: 'i', й: 'y', к: 'k', л: 'l', м: 'm',
+        н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h',
+        ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya'
+    };
+
+    function translitCanonical(str) {
+        let out = '';
+        const low = String(str || '').toLowerCase();
+        for (let i = 0; i < low.length; i++) {
+            const ch = low[i];
+            out += (CYR_TO_LAT[ch] !== undefined) ? CYR_TO_LAT[ch] : ch;
+        }
+        return out
+            .replace(/ph/g, 'f')
+            .replace(/ck/g, 'k')
+            .replace(/kh/g, 'h')
+            .replace(/qu/g, 'kv')
+            .replace(/c(?=[eiy])/g, 's')
+            .replace(/c(?!h)/g, 'k')
+            .replace(/w/g, 'v')
+            .replace(/j/g, 'y')
+            .replace(/oo/g, 'u')
+            .replace(/ee|ea/g, 'i')
+            .replace(/y/g, 'i')
+            .replace(/([a-z])\1+/g, '$1')
+            .replace(/[^a-z0-9 ]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function diceSimilarity(a, b) {
+        const s1 = String(a || '').replace(/\s+/g, '');
+        const s2 = String(b || '').replace(/\s+/g, '');
+        if (!s1 || !s2) return 0;
+        if (s1 === s2) return 1;
+        if (s1.length < 2 || s2.length < 2) return 0;
+        const bg = new Map();
+        for (let i = 0; i < s1.length - 1; i++) {
+            const g = s1.slice(i, i + 2);
+            bg.set(g, (bg.get(g) || 0) + 1);
+        }
+        let hits = 0;
+        for (let i = 0; i < s2.length - 1; i++) {
+            const g = s2.slice(i, i + 2);
+            const cnt = bg.get(g) || 0;
+            if (cnt > 0) {
+                bg.set(g, cnt - 1);
+                hits++;
+            }
+        }
+        return (2 * hits) / ((s1.length - 1) + (s2.length - 1));
+    }
+
+    function detectUaTranslator(raw, el = null) {
         const s = String(raw || '');
-        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh)?)(?![а-яёіїєґa-z0-9])/i.test(s)) return 'kz';
-        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek)?)(?![а-яёіїєґa-z0-9])/i.test(s)) return 'uz';
-        if (/(?<![а-яёіїєґa-z0-9])бел(?:орус|арус)[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(s)) return 'by';
-        if (/(?<![а-яёіїєґa-z0-9])(?:армян|грузин|азерб|татар)[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(s)) return 'other';
+        if (/(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(s)) return true;
+        if (s.includes('🇺🇦') || /[іїєґ]/i.test(s)) return true;
+        if (el) {
+            const img = el.querySelector('img');
+            if (img) {
+                const imgMeta = `${img.getAttribute('src') || ''} ${img.getAttribute('alt') || ''} ${img.getAttribute('title') || ''}`;
+                if (/(?:ua|ukr|укр|україн|украин)/i.test(imgMeta)) return true;
+            }
+        }
+        return false;
+    }
+
+    function detectOtherLangTag(raw, el = null) {
+        const s = String(raw || '');
+        const img = el ? el.querySelector('img') : null;
+        const imgMeta = img ? `${img.getAttribute('src') || ''} ${img.getAttribute('alt') || ''} ${img.getAttribute('title') || ''}` : '';
+        const combo = `${s} ${imgMeta}`;
+        if (/(?<![а-яёіїєґa-z0-9])(?:каз(?:ах[а-яё]*)?|kaz(?:akh)?|kz)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇰🇿')) return 'kz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:узб(?:ек[а-яё]*)?|uzb(?:ek)?|uz)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇺🇿')) return 'uz';
+        if (/(?<![а-яёіїєґa-z0-9])(?:бел(?:орус|арус)[а-яё]*|belarus[a-z]*|by)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇧🇾')) return 'by';
+        if (/(?<![а-яёіїєґa-z0-9])(?:грузин[а-яё]*|georgian|ge)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇬🇪')) return 'ge';
+        if (/(?<![а-яёіїєґa-z0-9])(?:армян[а-яё]*|armenian|am)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇦🇲')) return 'am';
+        if (/(?<![а-яёіїєґa-z0-9])(?:азерб[а-яё]*|azerbaijan[a-z]*|az)(?![а-яёіїєґa-z0-9])/i.test(combo) || s.includes('🇦🇿')) return 'az';
+        if (/(?<![а-яёіїєґa-z0-9])татар[а-яё]*(?![а-яёіїєґa-z0-9])/i.test(combo)) return 'tt';
         return '';
     }
 
@@ -4113,7 +4190,8 @@
         return normalizeForComparison(
             s
                 .replace(/(?<![а-яёіїєґa-z0-9])(?:4k|uhd|hdr10\+?|hdr|dolby\s*vision|dv|1080p?|720p?|480p?|fhd|hd|sd|2160p|60fps|sdr|hevc|x264|x265|18\+|16\+|12\+|6\+|0\+)(?![а-яёіїєґa-z0-9])/gi, ' ')
-                .replace(/(?<![а-яёіїєґa-z0-9])(?:дублированн[а-яё]+|полное\s+дублирование|дубляж|дуб)(?![а-яёіїєґa-z0-9])/gi, ' дубляж ')
+                .replace(/(?<![а-яёіїєґa-z0-9])(?:без\s+цензуры|нецензурн[а-яё]*|uncensored|реж\.?\s*верси[яи]|режисс[её]рск[а-яё]*|расширенн[а-яё]*|director'?s?\s*cut)(?![а-яёіїєґa-z0-9])/gi, ' ')
+                .replace(/(?<![а-яёіїєґa-z0-9])(?:дублированн[а-яё]+|полное\s+дублирование|дубляж|дуб|дб|пд)(?![а-яёіїєґa-z0-9])/gi, ' дубляж ')
         );
     }
 
@@ -4123,21 +4201,40 @@
             .filter(w => w.length >= 2 && !GENERIC_TR_STOP.has(w));
     }
 
+    function parseTranslatorMeta(raw, el = null) {
+        const s = String(raw || '').trim();
+        const norm = normalizeTranslatorStr(s);
+        const studio = extractStudioTokens(norm);
+        const studioStr = studio.join(' ');
+        const lat = translitCanonical(studioStr);
+        const latTokens = lat ? lat.split(' ').filter(w => w.length >= 2) : [];
+        return {
+            raw: s,
+            norm,
+            studio,
+            studioStr,
+            lat,
+            latNoSpace: lat.replace(/\s+/g, ''),
+            latTokens,
+            otherLang: detectOtherLangTag(s, el),
+            isUa: detectUaTranslator(s, el),
+            isSub: /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isOrig: /(?<![а-яёіїєґa-z0-9])(?:оригинал[а-яё]*|orig(?:inal)?|english|eng)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isDub: /(?<![а-яёіїєґa-z0-9])(?:дублирован[а-яё]*|дубляж|дуб|дб|пд|dub)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isMvo: /(?<![а-яёіїєґa-z0-9])(?:многоголос[а-яё]*|профессиональн[а-яё]*|закадров[а-яё]*|mvo|пм|пмз)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isDvo: /(?<![а-яёіїєґa-z0-9])(?:двухголос[а-яё]*|dvo|двз)(?![а-яёіїєґa-z0-9])/i.test(s),
+            isAvo: /(?<![а-яёіїєґa-z0-9])(?:одноголос[а-яё]*|авторск[а-яё]*|любительск[а-яё]*|avo|lvo|vo)(?![а-яёіїєґa-z0-9])/i.test(s),
+            is18Plus: /(?:18\+|(?<![а-яёіїєґa-z0-9])(?:без\s+цензур[а-яё]*|нецензур[а-яё]*|uncensored)(?![а-яёіїєґa-z0-9]))/i.test(s),
+            isDirCut: /(?<![а-яёіїєґa-z0-9])(?:реж\.|режисс[её]рск[а-яё]*|расширенн[а-яё]*|director'?s?\s*cut|extended)(?![а-яёіїєґa-z0-9])/i.test(s)
+        };
+    }
+
     function matchRezkaTranslator(rawName) {
         const raw = String(rawName || '').trim();
         if (!raw || /^\d+$/.test(raw)) return null;
 
-        const normIn = normalizeTranslatorStr(raw);
-        if (!normIn) return null;
-
-        const otherLangIn = detectOtherLangTag(raw);
-        const isUaIn = /(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(raw);
-        const isSubIn = /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(raw);
-        const isOrigIn = /(?<![а-яёіїєґa-z0-9])(?:оригинал[а-яё]*|orig(?:inal)?|english|eng)(?![а-яёіїєґa-z0-9])/i.test(raw);
-        const isDubIn = /(?<![а-яёіїєґa-z0-9])(?:дублирован[а-яё]*|дубляж|дуб)(?![а-яёіїєґa-z0-9])/i.test(raw);
-        const isMvoIn = /(?<![а-яёіїєґa-z0-9])(?:многоголос[а-яё]*|профессиональн[а-яё]*|закадров[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(raw);
-        const inStudio = extractStudioTokens(normIn);
-        const inStudioStr = inStudio.join(' ');
+        const inp = parseTranslatorMeta(raw, null);
+        if (!inp.norm && !inp.isUa && !inp.isSub && !inp.isOrig && !inp.otherLang) return null;
 
         const items = Array.from(document.querySelectorAll('#translators-list .b-translator__item[data-translator_id], .b-translators__list .b-translator__item[data-translator_id]'))
             .filter(el => el.id !== 'hde-translator-ext');
@@ -4150,60 +4247,90 @@
             const trId = el.getAttribute('data-translator_id');
             if (!trId) continue;
             const rawLabel = (el.getAttribute('title') || el.textContent || '').trim();
-            const otherLangItem = detectOtherLangTag(rawLabel);
-            const isUaItem = /(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*)(?![а-яёіїєґa-z0-9])/i.test(rawLabel) || Boolean(el.querySelector('img[src*="ua"]'));
-            const isSubItem = /(?<![а-яёіїєґa-z0-9])(?:суб|sub|субтитр[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(rawLabel);
-            const isOrigItem = /(?<![а-яёіїєґa-z0-9])(?:оригинал[а-яё]*|orig(?:inal)?)(?![а-яёіїєґa-z0-9])/i.test(rawLabel);
-            const isDubItem = /(?<![а-яёіїєґa-z0-9])(?:дублирован[а-яё]*|дубляж|дуб)(?![а-яёіїєґa-z0-9])/i.test(rawLabel);
-            const isMvoItem = /(?<![а-яёіїєґa-z0-9])(?:многоголос[а-яё]*|профессиональн[а-яё]*|закадров[а-яё]*)(?![а-яёіїєґa-z0-9])/i.test(rawLabel);
+            const it = parseTranslatorMeta(rawLabel, el);
 
-            if (otherLangIn !== otherLangItem) continue;
-            if (isUaIn !== isUaItem) continue;
-            if (isSubIn && !isSubItem && !isOrigItem) continue;
-            if (!isSubIn && !isOrigIn && (isSubItem || isOrigItem)) continue;
-
-            const normItem = normalizeTranslatorStr(rawLabel);
-            if (!normItem) continue;
-            const itemStudio = extractStudioTokens(normItem);
-            const itemStudioStr = itemStudio.join(' ');
+            if (inp.otherLang !== it.otherLang) continue;
+            if (inp.isUa !== it.isUa) continue;
+            if (inp.isSub && !it.isSub && !it.isOrig) continue;
+            if (!inp.isSub && !inp.isOrig && (it.isSub || it.isOrig)) continue;
+            if (!it.norm && !it.isUa && !it.isSub && !it.isOrig && !it.otherLang) continue;
 
             let score = 0;
 
-            if (inStudio.length > 0 && itemStudio.length > 0) {
-                if (inStudioStr === itemStudioStr) {
+            if (inp.studio.length > 0 && it.studio.length > 0) {
+                if (inp.studioStr === it.studioStr || (inp.lat && inp.lat === it.lat)) {
                     score = 100;
-                } else if (inStudioStr.length >= 3 && itemStudioStr.length >= 3 && (itemStudioStr.includes(inStudioStr) || inStudioStr.includes(itemStudioStr))) {
+                } else if (inp.latNoSpace.length >= 4 && inp.latNoSpace === it.latNoSpace) {
+                    score = 96;
+                } else if (inp.studioStr.length >= 3 && it.studioStr.length >= 3 && (it.studioStr.includes(inp.studioStr) || inp.studioStr.includes(it.studioStr))) {
                     score = 92;
+                } else if (inp.latTokens.length > 0 && it.latTokens.length > 0 && (
+                    inp.latTokens.every(t => it.latTokens.includes(t)) ||
+                    it.latTokens.every(t => inp.latTokens.includes(t))
+                )) {
+                    score = 88;
                 } else {
                     let hits = 0;
-                    for (const tok of inStudio) {
-                        if (itemStudio.some(t => t === tok || (tok.length >= 4 && (t.includes(tok) || tok.includes(t))))) hits++;
+                    for (const tok of inp.latTokens) {
+                        if (it.latTokens.some(t => t === tok || (tok.length >= 4 && t.length >= 4 && (t.includes(tok) || tok.includes(t))))) hits++;
                     }
                     if (hits > 0) {
-                        score = Math.round((hits / Math.max(inStudio.length, itemStudio.length)) * 88);
+                        score = Math.round((hits / Math.max(inp.latTokens.length, it.latTokens.length)) * 86);
+                    }
+                    if (inp.latNoSpace.length >= 4 && it.latNoSpace.length >= 4) {
+                        const sim = diceSimilarity(inp.latNoSpace, it.latNoSpace);
+                        if (sim >= 0.74) {
+                            score = Math.max(score, Math.round(sim * 92));
+                        }
                     }
                 }
-                if (score > 0 && isDubIn && isDubItem) score = Math.min(100, score + 3);
-            } else if (inStudio.length === 0) {
-                if (isOrigIn && isOrigItem) {
+                if (score > 0 && inp.isDub && it.isDub) score = Math.min(100, score + 3);
+            } else if (inp.studio.length === 0) {
+                if (inp.isOrig && it.isOrig) {
                     score = 96;
-                } else if (isSubIn && isSubItem) {
-                    score = isOrigItem ? 86 : 96;
-                } else if (isSubIn && isOrigItem) {
+                } else if (inp.isSub && it.isSub) {
+                    score = it.isOrig ? 88 : 96;
+                } else if (inp.isSub && it.isOrig) {
                     score = 80;
-                } else if (isDubIn && isDubItem && itemStudio.length === 0) {
+                } else if (inp.isDub && it.isDub && it.studio.length === 0) {
                     score = /(?<![а-яёіїєґa-z0-9])официальн/i.test(rawLabel) ? 95 : 92;
-                } else if (isDubIn && isDubItem) {
-                    score = 72;
-                } else if (isMvoIn && isMvoItem && itemStudio.length === 0) {
-                    score = 90;
-                } else if (isMvoIn && isMvoItem) {
+                } else if (inp.isDub && it.isDub) {
+                    score = 70;
+                } else if (inp.isDvo && it.isDvo && it.studio.length === 0) {
+                    score = 92;
+                } else if (inp.isDvo && it.isDvo) {
                     score = 68;
-                } else if (otherLangIn && otherLangItem === otherLangIn) {
+                } else if (inp.isMvo && it.isMvo && it.studio.length === 0) {
                     score = 90;
+                } else if (inp.isMvo && it.isMvo) {
+                    score = 68;
+                } else if (inp.isAvo && it.isAvo && it.studio.length === 0) {
+                    score = 90;
+                } else if (inp.isAvo && it.isAvo) {
+                    score = 66;
+                } else if (inp.isUa && it.isUa) {
+                    if (it.isDub && it.studio.length === 0) score = 95;
+                    else if (it.studio.length === 0) score = 92;
+                    else if (it.isMvo || it.isDvo) score = 74;
+                    else score = 52;
+                } else if (inp.otherLang && it.otherLang === inp.otherLang) {
+                    score = it.studio.length === 0 ? 92 : 76;
                 }
-            } else if (isDubIn && isDubItem && itemStudio.length === 0) {
-                score = 50;
+            } else {
+                // У балансера указана студия, которой нет среди студий на Rezka — аккуратный откат по типу/языку
+                if (inp.isDub && it.isDub && it.studio.length === 0) score = 52;
+                else if (inp.isDvo && it.isDvo && it.studio.length === 0) score = 50;
+                else if (inp.isMvo && it.isMvo && it.studio.length === 0) score = 50;
+                else if (inp.isAvo && it.isAvo && it.studio.length === 0) score = 50;
+                else if (inp.isUa && it.isUa && it.isDub && it.studio.length === 0) score = 50;
+            }
+
+            if (score > 0) {
+                if (inp.is18Plus && it.is18Plus) score += 6;
+                else if (inp.is18Plus !== it.is18Plus) score -= (inp.is18Plus ? 18 : 14);
+
+                if (inp.isDirCut && it.isDirCut) score += 6;
+                else if (inp.isDirCut !== it.isDirCut) score -= 14;
             }
 
             if (score > bestScore) {
@@ -5536,7 +5663,7 @@
     }
 
     // =========================================================================
-    // 15. СЕНСОР ВНУТРИ БАЛАНСЕРОВ (ТОЧЕЧНЫЕ ДОМЕНЫ + ANCESTOR ORIGINS)
+    // 15. СЕНСОР ВНУТРИ БАЛАНСЕРОВ (ТОЧЕЧНЫЕ ДОМЕНЫ + МЕТОД ИСКЛЮЧЕНИЯ)
     // =========================================================================
     function detectExtPlayerBalancerContext() {
         const extPlayerOriginRe = /^https:\/\/(?:www\.)?tapeop\.dev$/i;
@@ -5596,6 +5723,10 @@
         const SEASON_RE = /(?:^|[\s(])(?:сезон|season)\s*(\d{1,3})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,3})(?:-?[йя])?\s*(?:сезон|season)(?![а-яёіїєґa-z0-9])/i;
         const EPISODE_RE = /(?:^|[\s(])(?:серия|эпизод|episode|ep\.?)\s*(\d{1,4})(?![а-яёіїєґa-z0-9])|(?:^|[\s(])(\d{1,4})(?:-?[йя])?\s*(?:серия|эпизод|episode)(?![а-яёіїєґa-z0-9])/i;
         const AD_TOKEN_RE = /(?:^|[\s_-])(?:ad|ads|adv|advert|advertising|vast|vpaid|preroll|midroll|postroll|promo|sponsor|commercial)(?:$|[\s_-])/i;
+        const QUALITY_SPEED_RE = /^(?:\d{3,4}p?|4k|2k|uhd|fhd|hd|sd|hdr|auto|авто|обычная|normal|\d+(?:[.,]\d+)?x|\d{1,2}:\d{2}(?::\d{2})?)$/i;
+        const UI_NOISE_RE = /^(?:сезон|season|серия|episode|качество|quality|скорость|speed|субтитры\s*:?\s*(?:выкл|откл|off|нет)|выкл|вкл|откл|off|on|none|нет|поделиться|share|настройки|settings|fullscreen|полный\s*экран|плей|play|пауза|pause|трейлер|trailer|смотреть|продолжить(?:\s+просмотр)?|закрыть|close|пропустить|skip|реклама|звук|громкость|сервер|server|источник|source|плеер|player|помощь|help|ошибка|error|жалоба|скачать|download|hls|mp4|p2p)$/i;
+        const EXCLUDED_GROUP_META_RE = /(?:season|сезон|episode|seria|сери|quality|качеств|resolut|speed|скорост|playbackrate|subtitl|субтитр|caption|volume|share|setting|настройк|modal|popup|dialog|resume|continue|alert|toast|bottom|controlbar|controls-bar)/i;
+        const TR_GROUP_META_RE = /(?:translat|voice|audio|dub|studio|озвуч|перевод|дорожк)/i;
 
         const parseNum = (txt, re) => {
             const m = String(txt || '').match(re);
@@ -5605,17 +5736,13 @@
             return (n > 0 && n < 5000) ? n : 0;
         };
 
-        const isNoiseLabel = (s) => /^(?:\d{3,4}p|4k|uhd|hdr|auto|авто|0\.[257]+x|1(?:\.0)?x|1\.[257]+x|2(?:\.0)?x|\d{1,2}:\d{2}(?::\d{2})?)$/i.test(s);
-
         const isLikelyTranslation = (s) => {
-            if (!s || s.length < 2 || s.length > 65 || isNoiseLabel(s)) return false;
-            if (/^\d+$/.test(s)) return false;
-            if (/^(?:сезон|season|серия|episode|качество|quality|скорость|speed|субтитры\s*:?\s*выкл|выкл|off|none|нет|поделиться|настройки|settings|fullscreen|плей|пауза|трейлер|trailer)$/i.test(s)) return false;
+            if (!s || s.length < 2 || s.length > 65) return false;
+            if (/^\d+$/.test(s) || QUALITY_SPEED_RE.test(s) || UI_NOISE_RE.test(s)) return false;
+            if (/вы\s+остановились|\b\d{1,2}:\d{2}\b/i.test(s)) return false;
             if (SEASON_RE.test(s) || EPISODE_RE.test(s)) return false;
             return true;
         };
-
-        const hasStudioOrDubKeyword = (s) => /(?:дубляж|дублирован|укр\.\s*дуб|многоголос|двухголос|одноголос|закадр|авторск|студия|studio|озвуч|перевод|оригинал|субтитр|украин|казах|узбек|lostfilm|red\s*head|rhs|кубик|hdrezka|tvshows|newstudio|alexfilm|coldfilm|jaskier|viruse|vitation|левитац|anilibria|anidub|пифагор|банда|flarrow|гоблин|goblin|гаврилов|володарск|живов|дольск|антонов|гланц|кашкин|визгунов|есарев|кураж)/i.test(s);
 
         function getCleanLabel(el) {
             if (!el) return '';
@@ -5633,6 +5760,30 @@
             if (r.width <= 0 || r.height <= 0) return false;
             const cs = window.getComputedStyle(el);
             return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0;
+        }
+
+        function isExcludedContainer(el) {
+            if (!el) return true;
+            const group = el.closest('.select, [class*="select"], [class*="drop"], [class*="menu"], [class*="list"], ul, [role="listbox"], dialog, [role="dialog"], [class*="modal"], [class*="popup"], [class*="toast"], [class*="resume"]');
+            if (group) {
+                const meta = `${group.id || ''} ${typeof group.className === 'string' ? group.className : ''} ${group.getAttribute('aria-label') || ''} ${group.getAttribute('data-name') || ''}`;
+                if (EXCLUDED_GROUP_META_RE.test(meta) && !TR_GROUP_META_RE.test(meta)) return true;
+
+                // Проверяем соседей в списке: отсекаем меню качества, скорости, сезонов и серий
+                const parent = el.parentElement;
+                if (parent && parent.children.length >= 2) {
+                    let checked = 0, noise = 0;
+                    for (const ch of parent.children) {
+                        if (checked >= 8) break;
+                        const t = getCleanLabel(ch);
+                        if (!t) continue;
+                        checked++;
+                        if (QUALITY_SPEED_RE.test(t) || SEASON_RE.test(t) || EPISODE_RE.test(t) || UI_NOISE_RE.test(t)) noise++;
+                    }
+                    if (checked >= 2 && noise / checked >= 0.6) return true;
+                }
+            }
+            return false;
         }
 
         function sendState(eventName = 'update', force = false) {
@@ -5700,31 +5851,36 @@
                     if (eN > 0) foundEpisode = eN;
                     if (sN > 0 || eN > 0) continue;
                 }
-                if (!foundTranslation && isLikelyTranslation(label) && hasStudioOrDubKeyword(label)) {
+                if (!foundTranslation && isLikelyTranslation(label) && !isExcludedContainer(el)) {
                     foundTranslation = label;
                 }
             }
 
-            // 2. Нативные <select> (Kodik, Videoseed, Collaps, Turbo)
+            // 2. Нативные <select> (Kodik, Videoseed, Collaps, Turbo) — метод исключения без словаря студий
             for (const sel of document.querySelectorAll('select')) {
                 const opt = sel.options?.[sel.selectedIndex];
                 const optText = getCleanLabel(opt);
                 if (!optText) continue;
 
                 const meta = `${sel.name || ''} ${sel.id || ''} ${sel.className || ''} ${sel.getAttribute('aria-label') || ''}`.toLowerCase();
-                const allOptsText = Array.from(sel.options || []).slice(0, 6).map(o => o.textContent || '').join(' ');
+                const sampleOpts = Array.from(sel.options || []).slice(0, 8).map(o => getCleanLabel(o)).filter(Boolean);
+                const sampleText = sampleOpts.join(' ');
 
-                if (needSeriesScan && !foundSeason && (/season|сезон/.test(meta) || /сезон|season/i.test(allOptsText))) {
+                if (needSeriesScan && !foundSeason && (/season|сезон/.test(meta) || /сезон|season/i.test(sampleText))) {
                     const n = parseNum(optText, SEASON_RE) || parseNum(optText, /(\d{1,3})/);
                     if (n > 0) foundSeason = n;
                     continue;
                 }
-                if (needSeriesScan && !foundEpisode && (/episode|seria|сери/.test(meta) || /сери|episode/i.test(allOptsText))) {
+                if (needSeriesScan && !foundEpisode && (/episode|seria|сери/.test(meta) || /сери|episode/i.test(sampleText))) {
                     const n = parseNum(optText, EPISODE_RE) || parseNum(optText, /(\d{1,4})/);
                     if (n > 0) foundEpisode = n;
                     continue;
                 }
-                if (!foundTranslation && (/translat|voice|audio|dub|озвуч|перевод/.test(meta) || hasStudioOrDubKeyword(allOptsText)) && isLikelyTranslation(optText)) {
+                if (EXCLUDED_GROUP_META_RE.test(meta) && !TR_GROUP_META_RE.test(meta)) continue;
+                const noiseCount = sampleOpts.filter(t => QUALITY_SPEED_RE.test(t) || SEASON_RE.test(t) || EPISODE_RE.test(t) || UI_NOISE_RE.test(t)).length;
+                if (sampleOpts.length >= 2 && noiseCount / sampleOpts.length >= 0.6) continue;
+
+                if (!foundTranslation && isLikelyTranslation(optText)) {
                     foundTranslation = optText;
                 }
             }
@@ -5734,7 +5890,7 @@
             if (!fastOnly && stillMissing()) {
                 lastFullScanTs = Date.now();
 
-                // 3. Другие активные/выбранные пункты
+                // 3. Другие активные/выбранные пункты в списках и выпадающих меню (метод исключения)
                 const activeEls = document.querySelectorAll(
                     '.active, .selected, [aria-selected="true"], [data-active="true"], [class*="--active"], [class*="_active"]'
                 );
@@ -5758,15 +5914,15 @@
                         if (eN > 0) foundEpisode = eN;
                         if (sN > 0 || eN > 0) continue;
                     }
-                    if (!foundTranslation && isLikelyTranslation(txt)) {
-                        const inTrContainer = Boolean(el.closest('[class*="translat" i], [class*="voice" i], [class*="audio" i], [class*="dub" i], [class*="studio" i], [id*="translat" i], [id*="voice" i]'));
-                        if (inTrContainer || hasStudioOrDubKeyword(txt)) {
+                    if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el)) {
+                        const inMenuOrList = Boolean(el.closest('ul, [role="listbox"], [class*="select"], [class*="drop"], [class*="list"], [class*="menu"], [class*="translat" i], [class*="voice" i], [class*="audio" i]'));
+                        if (inMenuOrList) {
                             foundTranslation = txt;
                         }
                     }
                 }
 
-                // 4. Резерв: видимые кнопки-заголовки в верхней части плеера (вне выпадающих списков)
+                // 4. Резерв: видимые кнопки-триггеры в верхней части плеера (вне выпадающих списков)
                 if (stillMissing()) {
                     const triggers = document.querySelectorAll('button, [role="button"], [class*="current"], [class*="selected"]');
                     for (const el of triggers) {
@@ -5785,8 +5941,14 @@
                             if (eN > 0) foundEpisode = eN;
                             if (sN > 0 || eN > 0) continue;
                         }
-                        if (!foundTranslation && isLikelyTranslation(txt) && hasStudioOrDubKeyword(txt)) {
-                            foundTranslation = txt;
+                        if (!foundTranslation && isLikelyTranslation(txt) && !isExcludedContainer(el)) {
+                            const cls = typeof el.className === 'string' ? el.className : '';
+                            const looksLikePicker = Boolean(el.querySelector('svg, i, [class*="arrow"], [class*="caret"]')) ||
+                                /(?:select|drop|picker|translat|voice|audio|dub)/i.test(cls) ||
+                                Boolean(el.closest('[class*="select"], [class*="top"], [class*="header"], [class*="head"]'));
+                            if (looksLikePicker) {
+                                foundTranslation = txt;
+                            }
                         }
                     }
                 }
