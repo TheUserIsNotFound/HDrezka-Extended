@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.0.0
-// @description  HDrezka Extended — дополнение для HDrezka Improvement
+// @version      5.1.0
+// @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
 // @homepageURL  https://github.com/TheUserIsNotFound/HDrezka-Extended
 // @supportURL   https://github.com/TheUserIsNotFound/HDrezka-Extended/issues
@@ -30,7 +30,7 @@
     'use strict';
 
     const HOST = location.hostname || '';
-    const IS_TAPEOP = /(^|\.)tapeop\.dev$/i.test(HOST);
+    const IS_EXT_PLAYER_HOST = /(^|\.)tapeop\.dev$/i.test(HOST);
 
     const STORAGE_KEY = 'hdrezka_extended_settings';
     const LEGACY_STORAGE_KEY = 'hdrezka_custom_addon_settings';
@@ -45,15 +45,18 @@
     const IMDB_CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
     const IMDB_EMPTY_TTL_MS = 6 * 60 * 60 * 1000;
     const R4_IMDB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-    const TAPEOP_MOVIE_KEY = 'hde_tapeop_movie_v1';
+    const EXT_PLAYER_MOVIE_KEY = 'hde_ext_player_movie_v1';
     const RT_CACHE_KEY = 'hde_rt_cache_v1';
     const LEGACY_RT_CACHE_KEY = 'rezka2tapeop-rt-cache-v319';
     const WD_CACHE_KEY = 'hde_wd_cache_v1';
     const LEGACY_WD_CACHE_KEY = 'rezka2tapeop-wd-cache-v319';
-    const TAPEOP_PROTOCOL_VERSION = '3.5.1'; // версия протокола с tapeop — не менять
+    const EXT_PLAYER_PROTOCOL_VERSION = '3.5.1'; // версия протокола с плеером — не менять
     const NET_TIMEOUT_MS = 12000;
     const WD_TIMEOUT_MS = 6000;
-    const TAPEOP_METADATA_WAIT_MS = 4000;
+    const EXT_PLAYER_METADATA_WAIT_MS = 4000;
+
+    const COUNTRY_KZ_RE = /(?<![а-яёіїєґa-z0-9])(?:казахстан[а-яёіїєґ]*|kazakhstan)(?![а-яёіїєґa-z0-9])/i;
+    const COUNTRY_UZ_RE = /(?<![а-яёіїєґa-z0-9])(?:узбек[иі]стан[а-яёіїєґ]*|uzbekistan)(?![а-яёіїєґa-z0-9])/i;
 
     const pageWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
@@ -157,8 +160,8 @@
     const isWatchPage = () => /\/(films|series|cartoons|animation|show)\/.+\.html/i.test(location.pathname);
     const extractPostIdFromUrl = (url) => (String(url || '').match(/\/(\d+)-[^/?#]+\.html/i) || [])[1] || null;
 
-    if (IS_TAPEOP) {
-        initTapeopSide();
+    if (IS_EXT_PLAYER_HOST) {
+        initExtPlayerSide();
         return;
     }
 
@@ -169,8 +172,8 @@
         syncSettingsAcrossMirrors: true,
         groupCustomMenu: true,
         fixedHeader: true, logoLeft: true, popularLinks: true,
-        tapeopEnabled: true, tapeopDefault: true, tapeopAutoSaveContinue: true,
-        tapeopSyncTranslator: true, tapeopFallbackButton: true, tapeopAutoFallback: false,
+        extPlayerEnabled: true, extPlayerDefault: true, extPlayerAutoSaveContinue: true,
+        extPlayerSyncTranslator: true, extPlayerFallbackButton: true, extPlayerAutoFallback: false,
         rtRatingsEnabled: true,
         restyleCardRatings: true, continueImdbColumn: true, continueSortEnabled: true,
         restyleFranchiseRatings: true,
@@ -180,7 +183,9 @@
         hideHotSeries: true, stretchContentGrid: true, expandNewestSlider: true,
         continueIndicators: true, continuePosterBadges: true,
         watchedCatalogMode: 'hide', // 'off' | 'dim' | 'hide'
-        watchedFilterOnlyFeatured: true
+        watchedFilterOnlyFeatured: true,
+        hideCountryKazakhstan: true,
+        hideCountryUzbekistan: true
     };
 
     function normalizeSavedSettings(obj) {
@@ -190,6 +195,20 @@
             copy.hideSocialBar = !Boolean(copy.socialBarEnabled);
         }
         delete copy.socialBarEnabled;
+        const legacyPlayerMap = [
+            ['tapeopEnabled', 'extPlayerEnabled'],
+            ['tapeopDefault', 'extPlayerDefault'],
+            ['tapeopAutoSaveContinue', 'extPlayerAutoSaveContinue'],
+            ['tapeopSyncTranslator', 'extPlayerSyncTranslator'],
+            ['tapeopFallbackButton', 'extPlayerFallbackButton'],
+            ['tapeopAutoFallback', 'extPlayerAutoFallback']
+        ];
+        for (const [oldKey, newKey] of legacyPlayerMap) {
+            if (copy[newKey] === undefined && copy[oldKey] !== undefined) {
+                copy[newKey] = Boolean(copy[oldKey]);
+            }
+            delete copy[oldKey];
+        }
         if (copy.watchedCatalogMode !== undefined && !['off', 'dim', 'hide'].includes(copy.watchedCatalogMode)) {
             copy.watchedCatalogMode = 'off';
         }
@@ -249,11 +268,12 @@
     let sharedMetadataPromise = null;
     let russiaLabelCleaned = false;
     const checkedBannerNodes = new WeakSet();
-    const watchedContainerSigMap = new WeakMap();
+    const catalogContainerSigMap = new WeakMap();
 
     const continueRuntime = { map: null, userId: null, fetching: null, initialized: false };
     const favoritesRuntime = { map: null, userId: null, fetching: null, initialized: false };
     const watchedCatalogRuntime = { tempRevealed: false };
+    const countryFilterRuntime = { tempRevealed: false };
     const newestSliderRuntime = { offset: 0, bound: false, resizeObserver: null, lastItemCount: -1 };
     const rtRuntime = { state: 'idle', data: null, attempts: 0, retryTimer: null, originalKpText: null };
     const watchLaterRuntime = { syncFromAutoSave: null, refreshTooltip: null };
@@ -272,11 +292,11 @@
         backoffTimer: null,
         io: null
     };
-    const tapeopRuntime = {
-        installed: false, activeTab: settings.tapeopDefault ? 'tapeop' : 'rezka',
+    const extPlayerRuntime = {
+        installed: false, activeTab: settings.extPlayerDefault ? 'ext' : 'rezka',
         iframeLoaded: false, metadataResolved: false, pendingLoad: false,
         autoFallbackDone: false,
-        movie: null, playerBox: null, iframe: null, tapeopItem: null,
+        movie: null, playerBox: null, iframe: null, extPlayerItem: null,
         translatorsList: null, lastActiveNativeItem: null, resizeObserver: null,
         progress: {
             playing: false, season: 0, episode: 0, time: 0, duration: 0,
@@ -324,13 +344,22 @@
         return mode;
     }
 
-    function syncWatchedCatalogRootClasses() {
+    function getEffectiveCountryFilterMode() {
+        if (!settings.hideCountryKazakhstan && !settings.hideCountryUzbekistan) return 'off';
+        if (countryFilterRuntime.tempRevealed || document.body?.classList.contains('r4-hide-countries-dim')) return 'dim';
+        return 'hide';
+    }
+
+    function syncCatalogFilterRootClasses() {
         const root = document.documentElement;
         if (!root) return;
-        const mode = getEffectiveWatchedCatalogMode();
         const allow = !isContinuePage() && !isFavoritesPage();
-        root.classList.toggle('hde-watched-dim', allow && mode === 'dim');
-        root.classList.toggle('hde-watched-hide', allow && mode === 'hide');
+        const watchedMode = getEffectiveWatchedCatalogMode();
+        const countryMode = getEffectiveCountryFilterMode();
+        root.classList.toggle('hde-watched-dim', allow && watchedMode === 'dim');
+        root.classList.toggle('hde-watched-hide', allow && watchedMode === 'hide');
+        root.classList.toggle('hde-country-dim', allow && countryMode === 'dim');
+        root.classList.toggle('hde-country-hide', allow && countryMode === 'hide');
     }
 
     function syncWatchHistoryRootAttr() {
@@ -418,7 +447,7 @@
         for (const [key, cls] of ROOT_CLASS_MAP) root.classList.toggle(cls, settings[key]);
         root.classList.toggle('hde-continue-indicators', settings.continueIndicators && notContinue);
         root.classList.toggle('hde-continue-posters', settings.continuePosterBadges && notContinue);
-        syncWatchedCatalogRootClasses();
+        syncCatalogFilterRootClasses();
         syncWatchHistoryRootAttr();
     }
 
@@ -560,27 +589,32 @@
             color: #20cf6c;
         }
 
-        /* Фильтр просмотренного в каталоге (по аналогии с фильтром стран в HDrezka Improvement) */
-        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered {
+        /* Фильтр просмотренного и стран (Казахстан, Узбекистан) в каталоге */
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered,
+        html.hde-country-dim .b-content__inline_item.hde-country-filtered {
             filter: brightness(30%);
             transition: filter .18s ease;
         }
-        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover,
+        html.hde-country-dim .b-content__inline_item.hde-country-filtered:hover {
             filter: brightness(88%);
         }
-        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered .b-content__inline_item-cover img {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered .b-content__inline_item-cover img,
+        html.hde-country-dim .b-content__inline_item.hde-country-filtered .b-content__inline_item-cover img {
             filter: grayscale(1) brightness(20%);
             transition: filter .18s ease;
         }
-        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover .b-content__inline_item-cover img {
+        html.hde-watched-dim .b-content__inline_item.hde-watched-filtered:hover .b-content__inline_item-cover img,
+        html.hde-country-dim .b-content__inline_item.hde-country-filtered:hover .b-content__inline_item-cover img {
             filter: grayscale(0.15) brightness(92%);
         }
-        html.hde-watched-hide .b-content__inline_item.hde-watched-filtered {
+        html.hde-watched-hide .b-content__inline_item.hde-watched-filtered,
+        html.hde-country-hide .b-content__inline_item.hde-country-filtered {
             display: none !important;
         }
 
         /* Совместная плитка «Скрыто N» (работает и поверх r4-hide-countries-*, и без R4) */
-        html.hde-watched-hide body .r4-hode-countries-couner-item.hde-counter-active {
+        html:is(.hde-watched-hide, .hde-country-hide) body .r4-hode-countries-couner-item.hde-counter-active {
             display: block !important;
             cursor: pointer !important;
         }
@@ -937,7 +971,7 @@
         .hde-tri-item[data-tri-idx="1"] .r4-tumbler-dot { transform: translateX(100%) !important; }
         .hde-tri-item[data-tri-idx="2"] .r4-tumbler-dot { transform: translateX(200%) !important; }
 
-        /* Рейтинги Rotten Tomatoes и TapeOp (включая режим r4-player-no-margin) */
+        /* Рейтинги Rotten Tomatoes и плеер HDrezka Extended (включая режим r4-player-no-margin) */
         html.hde-rt-enabled :is(#hde-rt-holder, .b-post__info_rates) { display: block !important; float: none !important; clear: both !important; padding: 0 !important; }
         html.hde-rt-enabled #hde-rt-holder { margin: 0 !important; }
         html.hde-rt-enabled .b-post__info_rates { margin: 0 0 4px 0 !important; }
@@ -1122,8 +1156,8 @@
             if (!settings.expandNewestSlider) return;
             if (e.target && e.target.closest && e.target.closest('.b-newest_slider__title span[data-id]')) {
                 newestSliderRuntime.offset = 0;
-                setTimeout(syncNewestSliderLayout, 250);
-                setTimeout(syncNewestSliderLayout, 700);
+                setTimeout(() => { syncCatalogFilters(false); syncNewestSliderLayout(); }, 250);
+                setTimeout(() => { syncCatalogFilters(false); syncNewestSliderLayout(); }, 700);
                 return;
             }
             const btn = e.target && e.target.closest && e.target.closest('.cntrl.prev, .cntrl.next');
@@ -1214,7 +1248,7 @@
     }
 
     // =========================================================================
-    // 2.5. ИНДИКАТОРЫ /continue/ И /favorites/ + ФИЛЬТР ПРОСМОТРЕННОГО В КАТАЛОГЕ
+    // 2.5. ИНДИКАТОРЫ /continue/ И /favorites/ + ФИЛЬТРЫ ПРОСМОТРЕННОГО И СТРАН
     // =========================================================================
     function getCurrentUserId() {
         const el = document.getElementById('member_user_id');
@@ -1475,54 +1509,117 @@
         return false;
     }
 
+    function detectCardCountryFlags(card) {
+        if (!card) return '';
+        if (card.dataset.hdeCountryFlags !== undefined) return card.dataset.hdeCountryFlags;
+        const linkBox = card.querySelector('.b-content__inline_item-link');
+        if (!linkBox) return '';
+        let metaText = '';
+        for (const ch of linkBox.children) {
+            if (ch.tagName !== 'DIV') continue;
+            if (ch.classList.contains('hde-hi-rate-row') || ch.classList.contains('b-content__inline_item-prem-label')) continue;
+            metaText += ' ' + (ch.textContent || '');
+        }
+        metaText = metaText.trim();
+        if (!metaText) return '';
+        const flags = [];
+        if (COUNTRY_KZ_RE.test(metaText)) flags.push('kz');
+        if (COUNTRY_UZ_RE.test(metaText)) flags.push('uz');
+        const res = flags.join(',');
+        card.dataset.hdeCountryFlags = res;
+        return res;
+    }
+
+    function cardMatchesBlockedCountry(card) {
+        if (!settings.hideCountryKazakhstan && !settings.hideCountryUzbekistan) return false;
+        const flags = detectCardCountryFlags(card);
+        if (!flags) return false;
+        if (settings.hideCountryKazakhstan && flags.includes('kz')) return true;
+        if (settings.hideCountryUzbekistan && flags.includes('uz')) return true;
+        return false;
+    }
+
     function bindHiddenCounterClick(counterEl) {
         if (!counterEl || counterEl.dataset.hdeCounterBound === '1') return;
         counterEl.dataset.hdeCounterBound = '1';
         counterEl.addEventListener('click', () => {
             if (settings.watchedCatalogMode === 'hide' && !watchedCatalogRuntime.tempRevealed) {
                 watchedCatalogRuntime.tempRevealed = true;
-                syncWatchedCatalogRootClasses();
             }
+            if ((settings.hideCountryKazakhstan || settings.hideCountryUzbekistan) && !countryFilterRuntime.tempRevealed) {
+                countryFilterRuntime.tempRevealed = true;
+            }
+            syncCatalogFilterRootClasses();
             if (document.body?.classList.contains('r4-hide-countries-hide')) {
                 runSafeDomUpdate(() => {
                     document.body.classList.remove('r4-hide-countries-hide');
                     document.body.classList.add('r4-hide-countries-dim');
                 });
             }
-            syncWatchedCatalogFilter(true);
+            syncCatalogFilters(true);
         });
     }
 
-    function syncWatchedCatalogFilter(forceRecount = false) {
+    function syncCatalogFilters(forceRecount = false) {
         if (isContinuePage() || isFavoritesPage()) return;
-        syncWatchedCatalogRootClasses();
+        syncCatalogFilterRootClasses();
 
-        const eligible = isWatchedCatalogFilterEligiblePage();
+        const watchedEligible = isWatchedCatalogFilterEligiblePage();
+        const watchedMode = getEffectiveWatchedCatalogMode();
+        const isWatchedHide = watchedEligible && watchedMode === 'hide';
+        const isWatchedActive = watchedEligible && (watchedMode === 'dim' || watchedMode === 'hide');
+
+        const countryMode = getEffectiveCountryFilterMode();
+        const isCountryHide = countryMode === 'hide';
+        const isCountryActive = countryMode === 'dim' || countryMode === 'hide';
+
         const hasOurCounter = Boolean(document.querySelector('.hde-hidden-counter-item, .hde-counter-active, [data-hde-merged-count="1"]'));
-        if (!eligible && !hasOurCounter && !document.querySelector('.hde-watched-filtered')) return;
+        if (
+            !isWatchedActive &&
+            !isCountryActive &&
+            !hasOurCounter &&
+            !document.querySelector('.hde-watched-filtered, .hde-country-filtered')
+        ) return;
 
-        const effectiveMode = getEffectiveWatchedCatalogMode();
-        const isHideMode = eligible && effectiveMode === 'hide';
-        const isDimOrHide = eligible && (effectiveMode === 'dim' || effectiveMode === 'hide');
+        // 1. Фильтр стран в слайдере новинок (обновляем ширину/смещение, только если статус карточек изменился)
+        const sliderContent = document.getElementById('newest-slider-content');
+        let sliderChanged = false;
+        if (sliderContent) {
+            const sliderUpdates = [];
+            for (const card of sliderContent.querySelectorAll(':scope > .b-content__inline_item')) {
+                const wantCountry = Boolean(isCountryActive && cardMatchesBlockedCountry(card));
+                if (card.classList.contains('hde-country-filtered') !== wantCountry) {
+                    sliderChanged = true;
+                    sliderUpdates.push(() => card.classList.toggle('hde-country-filtered', wantCountry));
+                }
+            }
+            if (sliderUpdates.length) runSafeDomUpdate(() => sliderUpdates.forEach(fn => fn()));
+            if (sliderChanged) syncNewestSliderLayout();
+        }
 
+        // 2. Основные сетки каталога и боковые списки
         const containers = Array.from(document.querySelectorAll('.b-content__inline_items, .b-sidelist'))
             .filter(c => !c.closest('.b-newest_slider, #newest-slider'));
         if (!containers.length) return;
 
         const markUpdates = [];
         for (const container of containers) {
-            const allowInContainer = isDimOrHide && (!settings.watchedFilterOnlyFeatured || container.classList.contains('b-content__inline_items'));
+            const allowWatchedInContainer = isWatchedActive && (!settings.watchedFilterOnlyFeatured || container.classList.contains('b-content__inline_items'));
             const cards = container.querySelectorAll(':scope > .b-content__inline_item:not(.r4-hode-countries-couner-item):not(.hde-hidden-counter-item)');
             for (const card of cards) {
-                const want = Boolean(allowInContainer && card.classList.contains('hde-status-watched'));
-                if (card.classList.contains('hde-watched-filtered') !== want) {
-                    markUpdates.push(() => card.classList.toggle('hde-watched-filtered', want));
+                const wantWatched = Boolean(allowWatchedInContainer && card.classList.contains('hde-status-watched'));
+                const wantCountry = Boolean(isCountryActive && cardMatchesBlockedCountry(card));
+                if (card.classList.contains('hde-watched-filtered') !== wantWatched) {
+                    markUpdates.push(() => card.classList.toggle('hde-watched-filtered', wantWatched));
+                }
+                if (card.classList.contains('hde-country-filtered') !== wantCountry) {
+                    markUpdates.push(() => card.classList.toggle('hde-country-filtered', wantCountry));
                 }
             }
         }
         if (markUpdates.length) runSafeDomUpdate(() => markUpdates.forEach(fn => fn()));
 
-        if (!isHideMode && !hasOurCounter) return;
+        if (!isWatchedHide && !isCountryHide && !hasOurCounter) return;
 
         const r4HideActive = Boolean(document.body?.classList.contains('r4-hide-countries-hide'));
         const counterUpdates = [];
@@ -1537,30 +1634,33 @@
             const activeCounter = r4Counter || customCounter;
 
             let watchedCount = 0;
+            let countryCount = 0;
             let r4ClassHidden = 0;
             for (const card of cards) {
                 if (card.classList.contains('hde-watched-filtered')) watchedCount++;
+                if (card.classList.contains('hde-country-filtered')) countryCount++;
                 if (card.style.display === 'none' || (typeof card.className === 'string' && card.className.includes('r4-hide'))) r4ClassHidden++;
             }
             const curSpanText = activeCounter?.querySelector('.r4-hode-countries-couner span')?.textContent || '';
-            const containerSig = `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|${existingCounters.length}|${curSpanText}`;
-            if (!forceRecount && watchedContainerSigMap.get(container) === containerSig) continue;
+            const containerSig = `${cards.length}|${watchedCount}|${countryCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isWatchedHide ? 1 : 0}|${isCountryHide ? 1 : 0}|${existingCounters.length}|${curSpanText}`;
+            if (!forceRecount && catalogContainerSigMap.get(container) === containerSig) continue;
 
             let totalHidden = 0;
-            let hiddenByWatched = 0;
+            let hiddenByUs = 0;
             for (const card of cards) {
-                const byWatched = isHideMode && card.classList.contains('hde-watched-filtered');
-                const hiddenNow = byWatched || (window.getComputedStyle && window.getComputedStyle(card).display === 'none');
+                const byUs = (isWatchedHide && card.classList.contains('hde-watched-filtered')) ||
+                    (isCountryHide && card.classList.contains('hde-country-filtered'));
+                const hiddenNow = byUs || (window.getComputedStyle && window.getComputedStyle(card).display === 'none');
                 if (hiddenNow) totalHidden++;
-                if (byWatched) hiddenByWatched++;
+                if (byUs) hiddenByUs++;
             }
 
             if (r4Counter && customCounter) {
                 counterUpdates.push(() => customCounter.remove());
             }
 
-            const needWatchedTile = isHideMode && hiddenByWatched > 0;
-            const needTileVisible = totalHidden > 0 && (needWatchedTile || (r4HideActive && Boolean(r4Counter)));
+            const needOurTile = (isWatchedHide || isCountryHide) && hiddenByUs > 0;
+            const needTileVisible = totalHidden > 0 && (needOurTile || (r4HideActive && Boolean(r4Counter)));
 
             if (!needTileVisible) {
                 if (customCounter) counterUpdates.push(() => customCounter.remove());
@@ -1572,7 +1672,7 @@
                         if (sp && totalHidden > 0 && sp.textContent !== String(totalHidden)) sp.textContent = String(totalHidden);
                     });
                 }
-                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|${r4Counter ? 1 : 0}|${totalHidden || ''}`);
+                catalogContainerSigMap.set(container, `${cards.length}|${watchedCount}|${countryCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isWatchedHide ? 1 : 0}|${isCountryHide ? 1 : 0}|${r4Counter ? 1 : 0}|${totalHidden || ''}`);
                 continue;
             }
 
@@ -1581,20 +1681,20 @@
             if (activeCounter) {
                 const span = activeCounter.querySelector('.r4-hode-countries-couner span');
                 const needText = span && span.textContent !== String(totalHidden);
-                const needActiveCls = activeCounter.classList.contains('hde-counter-active') !== needWatchedTile;
-                const needMergedAttr = (activeCounter.dataset.hdeMergedCount === '1') !== needWatchedTile;
+                const needActiveCls = activeCounter.classList.contains('hde-counter-active') !== needOurTile;
+                const needMergedAttr = (activeCounter.dataset.hdeMergedCount === '1') !== needOurTile;
                 const needTitle = activeCounter.title !== tooltipText;
                 if (needText || needActiveCls || needMergedAttr || needTitle || activeCounter.dataset.hdeCounterBound !== '1') {
                     counterUpdates.push(() => {
                         if (span && needText) span.textContent = String(totalHidden);
-                        activeCounter.classList.toggle('hde-counter-active', needWatchedTile);
-                        if (needWatchedTile) activeCounter.dataset.hdeMergedCount = '1';
+                        activeCounter.classList.toggle('hde-counter-active', needOurTile);
+                        if (needOurTile) activeCounter.dataset.hdeMergedCount = '1';
                         else delete activeCounter.dataset.hdeMergedCount;
                         activeCounter.title = tooltipText;
                         bindHiddenCounterClick(activeCounter);
                     });
                 }
-                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|1|${totalHidden}`);
+                catalogContainerSigMap.set(container, `${cards.length}|${watchedCount}|${countryCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isWatchedHide ? 1 : 0}|${isCountryHide ? 1 : 0}|1|${totalHidden}`);
             } else {
                 const refVisible = cards.find(c => window.getComputedStyle(c).display !== 'none') || cards[cards.length - 1];
                 const refCover = refVisible && refVisible.querySelector('.b-content__inline_item-cover');
@@ -1613,7 +1713,7 @@
                     if (navEl) container.insertBefore(tile, navEl);
                     else container.appendChild(tile);
                 });
-                watchedContainerSigMap.set(container, `${cards.length}|${watchedCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isHideMode ? 1 : 0}|1|${totalHidden}`);
+                catalogContainerSigMap.set(container, `${cards.length}|${watchedCount}|${countryCount}|${r4ClassHidden}|${r4HideActive ? 1 : 0}|${isWatchedHide ? 1 : 0}|${isCountryHide ? 1 : 0}|1|${totalHidden}`);
             }
         }
 
@@ -1684,13 +1784,13 @@
         }
 
         if (updates.length) runSafeDomUpdate(() => updates.forEach(fn => fn()));
-        syncWatchedCatalogFilter(false);
+        syncCatalogFilters(false);
         return true;
     }
 
     function syncContinueIndicators() {
         if (isContinuePage()) { syncContinueCacheFromCurrentPage(); return true; }
-        if (!isAnyContinueVisualEnabled()) { syncWatchedCatalogFilter(false); return true; }
+        if (!isAnyContinueVisualEnabled()) { syncCatalogFilters(false); return true; }
         const userId = getCurrentUserId();
         if (!userId) return false;
 
@@ -1735,16 +1835,30 @@
         settings.watchedCatalogMode = ['off', 'dim', 'hide'].includes(mode) ? mode : 'off';
         watchedCatalogRuntime.tempRevealed = false;
         saveSettings(settings);
-        syncWatchedCatalogRootClasses();
+        syncCatalogFilterRootClasses();
         const synced = (settings.watchedCatalogMode !== 'off') ? syncContinueIndicators() : false;
-        if (!synced) syncWatchedCatalogFilter(true);
+        if (!synced) syncCatalogFilters(true);
     }
 
     function applyWatchedFilterOnlyFeatured(enabled) {
         settings.watchedFilterOnlyFeatured = Boolean(enabled);
         watchedCatalogRuntime.tempRevealed = false;
         saveSettings(settings);
-        syncWatchedCatalogFilter(true);
+        syncCatalogFilters(true);
+    }
+
+    function applyHideCountryKazakhstan(enabled) {
+        settings.hideCountryKazakhstan = Boolean(enabled);
+        countryFilterRuntime.tempRevealed = false;
+        saveSettings(settings);
+        syncCatalogFilters(true);
+    }
+
+    function applyHideCountryUzbekistan(enabled) {
+        settings.hideCountryUzbekistan = Boolean(enabled);
+        countryFilterRuntime.tempRevealed = false;
+        saveSettings(settings);
+        syncCatalogFilters(true);
     }
 
     // =========================================================================
@@ -2810,8 +2924,8 @@
         watchHistoryRuntime.btn = btn;
         const active = Boolean(settings.watchHistoryRecording);
         const nextTitle = active
-            ? 'Запись истории просмотра включена: при запуске видео в Rezka и TapeOp прогресс сохраняется в «Досмотреть». Нажмите, чтобы отключить'
-            : 'Запись истории просмотра отключена: запуск видео в Rezka и TapeOp не сохраняется в «Досмотреть». Нажмите, чтобы включить';
+            ? 'Запись истории просмотра включена: при запуске видео в Rezka и HDrezka Extended прогресс сохраняется в «Досмотреть». Нажмите, чтобы отключить'
+            : 'Запись истории просмотра отключена: запуск видео в Rezka и HDrezka Extended не сохраняется в «Досмотреть». Нажмите, чтобы включить';
 
         if (btn.classList.contains('is-active') !== active || btn.title !== nextTitle || btn.getAttribute('aria-pressed') !== String(active)) {
             runSafeDomUpdate(() => {
@@ -2874,17 +2988,17 @@
         syncWatchHistoryButtonState();
 
         if (!settings.watchHistoryRecording) {
-            if (tapeopRuntime.saveSync.debounceTimer) {
-                clearTimeout(tapeopRuntime.saveSync.debounceTimer);
-                tapeopRuntime.saveSync.debounceTimer = null;
+            if (extPlayerRuntime.saveSync.debounceTimer) {
+                clearTimeout(extPlayerRuntime.saveSync.debounceTimer);
+                extPlayerRuntime.saveSync.debounceTimer = null;
             }
         } else if (
-            settings.tapeopAutoSaveContinue &&
-            tapeopRuntime.installed &&
-            tapeopRuntime.activeTab === 'tapeop' &&
-            tapeopRuntime.progress.playing
+            settings.extPlayerAutoSaveContinue &&
+            extPlayerRuntime.installed &&
+            extPlayerRuntime.activeTab === 'ext' &&
+            extPlayerRuntime.progress.playing
         ) {
-            scheduleTapeopWatchSave(600);
+            scheduleExtPlayerWatchSave(600);
         }
 
         if (isCustomSectionOpen) syncCustomMenuStates();
@@ -2895,14 +3009,14 @@
         if (activeTr && activeTr.getAttribute('data-translator_id')) {
             return activeTr.getAttribute('data-translator_id');
         }
-        if (tapeopRuntime.lastActiveNativeItem && tapeopRuntime.lastActiveNativeItem.getAttribute('data-translator_id')) {
-            return tapeopRuntime.lastActiveNativeItem.getAttribute('data-translator_id');
+        if (extPlayerRuntime.lastActiveNativeItem && extPlayerRuntime.lastActiveNativeItem.getAttribute('data-translator_id')) {
+            return extPlayerRuntime.lastActiveNativeItem.getAttribute('data-translator_id');
         }
         if (base && base.defaultTranslatorId) {
             return String(base.defaultTranslatorId);
         }
         const nativeItems = Array.from(document.querySelectorAll('.b-translator__item[data-translator_id]'))
-            .filter(el => el.id !== 'hde-translator-tapeop');
+            .filter(el => el.id !== 'hde-translator-ext');
         const ruNonSub = nativeItems.find(el => {
             const lbl = (el.getAttribute('title') || el.textContent || '').trim();
             const isUa = /(?<![а-яёіїєґa-z0-9])(?:укр|ukr|ukrainian|украин[а-яё]*|україн[а-яёіїєґ]*|ua)(?![а-яёіїєґa-z0-9])/i.test(lbl) || Boolean(el.querySelector('img[src*="ua"]'));
@@ -2915,22 +3029,22 @@
     function getRezkaWatchParams(isSeries) {
         const base = getBaseMedia();
         const postId = (base && base.postId) || extractPostIdFromDom();
-        const useTapeop = Boolean(tapeopRuntime.installed && tapeopRuntime.activeTab === 'tapeop');
-        const tp = tapeopRuntime.progress;
+        const useExtPlayer = Boolean(extPlayerRuntime.installed && extPlayerRuntime.activeTab === 'ext');
+        const tp = extPlayerRuntime.progress;
         const savedEntry = (postId && continueRuntime.map) ? continueRuntime.map[String(postId)] : null;
 
-        const translatorId = (useTapeop && settings.tapeopSyncTranslator && tp.matchedTranslatorId) || pickSafeDefaultTranslatorId(base);
+        const translatorId = (useExtPlayer && settings.extPlayerSyncTranslator && tp.matchedTranslatorId) || pickSafeDefaultTranslatorId(base);
 
         let season = isSeries ? ((savedEntry && savedEntry.season > 0 ? savedEntry.season : 0) || (base && base.season) || 1) : 0;
         let episode = isSeries ? ((savedEntry && savedEntry.episode > 0 ? savedEntry.episode : 0) || (base && base.episode) || 1) : 0;
         if (isSeries) {
-            if (useTapeop && tp.season > 0) {
+            if (useExtPlayer && tp.season > 0) {
                 season = tp.season;
             } else if (!savedEntry || !savedEntry.season) {
                 const sEl = document.querySelector('.b-simple_season__item.active, .b-simple_season__item');
                 if (sEl && sEl.getAttribute('data-tab_id')) season = parseInt(sEl.getAttribute('data-tab_id'), 10) || season;
             }
-            if (useTapeop && tp.episode > 0) {
+            if (useExtPlayer && tp.episode > 0) {
                 episode = tp.episode;
             } else if (!savedEntry || !savedEntry.episode) {
                 const eEl = document.querySelector('.b-simple_episode__item.active, .b-simple_episode__item');
@@ -2996,13 +3110,13 @@
         btn.title = 'Нажмите, чтобы добавить в список «Досмотреть» (/continue/)';
 
         const formatSavedTooltip = () => {
-            const tp = tapeopRuntime.progress;
+            const tp = extPlayerRuntime.progress;
             const parts = [];
             if (isSeries) {
                 const p = getRezkaWatchParams(true);
                 if (p.season > 0 && p.episode > 0) parts.push(`${p.season} сезон, ${p.episode} серия`);
             }
-            if (settings.tapeopSyncTranslator && tp.matchedTranslatorLabel) {
+            if (settings.extPlayerSyncTranslator && tp.matchedTranslatorLabel) {
                 parts.push(tp.matchedTranslatorLabel);
             }
             const suffix = parts.length ? ` (${parts.join(' · ')})` : '';
@@ -3075,10 +3189,10 @@
 
             if (state.step === 0) {
                 runSafeDomUpdate(() => { btn.textContent = 'Добавление...'; });
-                const curTime = (tapeopRuntime.activeTab === 'tapeop' && tapeopRuntime.progress.time > 0)
-                    ? Math.round(tapeopRuntime.progress.time) : 60;
-                const curDur = (tapeopRuntime.activeTab === 'tapeop' && tapeopRuntime.progress.duration > 0)
-                    ? Math.round(tapeopRuntime.progress.duration) : 5400;
+                const curTime = (extPlayerRuntime.activeTab === 'ext' && extPlayerRuntime.progress.time > 0)
+                    ? Math.round(extPlayerRuntime.progress.time) : 60;
+                const curDur = (extPlayerRuntime.activeTab === 'ext' && extPlayerRuntime.progress.duration > 0)
+                    ? Math.round(extPlayerRuntime.progress.duration) : 5400;
                 const body = new URLSearchParams({
                     post_id: String(p.post_id), translator_id: String(p.translator_id),
                     season: String(p.season), episode: String(p.episode),
@@ -3797,7 +3911,7 @@
     const applyRtRatingsEnabled = (v) => setRootFeature('rtRatingsEnabled', 'hde-rt-enabled', v, installRottenTomatoesRatings);
 
     // =========================================================================
-    // 10. ПЛЕЕР TAPEOP, АВТОСОХРАНЕНИЕ В /continue/ И МАТЧЕР ОЗВУЧЕК
+    // 10. ПЛЕЕР HDREZKA EXTENDED, АВТОСОХРАНЕНИЕ В /continue/ И МАТЧЕР ОЗВУЧЕК
     // =========================================================================
     const STUDIO_ALIASES = [
         [/(?<![а-яёіїєґa-z0-9])(?:rhs|ред\s*хед(?:\s*саунд)?|red\s*head\s*sound)(?![а-яёіїєґa-z0-9])/gi, 'red head sound'],
@@ -3870,7 +3984,7 @@
         const inStudioStr = inStudio.join(' ');
 
         const items = Array.from(document.querySelectorAll('#translators-list .b-translator__item[data-translator_id], .b-translators__list .b-translator__item[data-translator_id]'))
-            .filter(el => el.id !== 'hde-translator-tapeop');
+            .filter(el => el.id !== 'hde-translator-ext');
         if (!items.length) return null;
 
         let bestMatch = null;
@@ -3945,15 +4059,15 @@
         return bestScore >= 48 ? bestMatch : null;
     }
 
-    function sendTapeopWatchSave(forceImmediate = false, useKeepalive = false) {
-        if (!settings.tapeopAutoSaveContinue || !settings.watchHistoryRecording || !isWatchPage() || !getCurrentUserId()) return;
-        if (!tapeopRuntime.installed || tapeopRuntime.activeTab !== 'tapeop') return;
+    function sendExtPlayerWatchSave(forceImmediate = false, useKeepalive = false) {
+        if (!settings.extPlayerAutoSaveContinue || !settings.watchHistoryRecording || !isWatchPage() || !getCurrentUserId()) return;
+        if (!extPlayerRuntime.installed || extPlayerRuntime.activeTab !== 'ext') return;
 
         const base = getBaseMedia();
         if (!base || !base.postId) return;
 
-        const ss = tapeopRuntime.saveSync;
-        const tp = tapeopRuntime.progress;
+        const ss = extPlayerRuntime.saveSync;
+        const tp = extPlayerRuntime.progress;
         const p = getRezkaWatchParams(base.isSeries);
         if (!p.post_id) return;
 
@@ -4035,19 +4149,19 @@
             .finally(() => { ss.inFlight = false; });
     }
 
-    function scheduleTapeopWatchSave(delayMs = 900) {
-        if (!settings.tapeopAutoSaveContinue || !settings.watchHistoryRecording || !getCurrentUserId()) return;
-        const ss = tapeopRuntime.saveSync;
+    function scheduleExtPlayerWatchSave(delayMs = 900) {
+        if (!settings.extPlayerAutoSaveContinue || !settings.watchHistoryRecording || !getCurrentUserId()) return;
+        const ss = extPlayerRuntime.saveSync;
         if (ss.debounceTimer) clearTimeout(ss.debounceTimer);
         ss.debounceTimer = setTimeout(() => {
             ss.debounceTimer = null;
-            sendTapeopWatchSave(false, false);
+            sendExtPlayerWatchSave(false, false);
         }, delayMs);
     }
 
-    function handleTapeopProgressMessage(data) {
-        if (!data || !tapeopRuntime.installed || tapeopRuntime.activeTab !== 'tapeop') return;
-        const tp = tapeopRuntime.progress;
+    function handleExtPlayerProgressMessage(data) {
+        if (!data || !extPlayerRuntime.installed || extPlayerRuntime.activeTab !== 'ext') return;
+        const tp = extPlayerRuntime.progress;
         let stateChanged = false;
 
         if (data.resetTranslation) {
@@ -4076,7 +4190,7 @@
             if (tp.matchedTranslatorId !== nextId) {
                 tp.matchedTranslatorId = nextId;
                 tp.matchedTranslatorLabel = nextLabel;
-                if (settings.tapeopSyncTranslator) stateChanged = true;
+                if (settings.extPlayerSyncTranslator) stateChanged = true;
             }
         }
         if (typeof data.time === 'number' && data.time >= 0) tp.time = data.time;
@@ -4085,16 +4199,16 @@
         if (data.event === 'play') tp.playing = true;
         else if (data.event === 'pause') tp.playing = false;
 
-        if (!settings.tapeopAutoSaveContinue || !settings.watchHistoryRecording) return;
+        if (!settings.extPlayerAutoSaveContinue || !settings.watchHistoryRecording) return;
 
         if (data.event === 'play' || data.event === 'interact') {
-            scheduleTapeopWatchSave(data.event === 'play' ? 750 : 1400);
-        } else if (stateChanged && (tp.playing || tapeopRuntime.saveSync.savedOnce)) {
-            scheduleTapeopWatchSave(950);
+            scheduleExtPlayerWatchSave(data.event === 'play' ? 750 : 1400);
+        } else if (stateChanged && (tp.playing || extPlayerRuntime.saveSync.savedOnce)) {
+            scheduleExtPlayerWatchSave(950);
         } else if (tp.playing && tp.time > 0) {
-            const ss = tapeopRuntime.saveSync;
+            const ss = extPlayerRuntime.saveSync;
             if (!ss.savedOnce || (Math.abs(tp.time - ss.lastTime) >= 25 && Date.now() - ss.lastSaveTs >= 45000)) {
-                sendTapeopWatchSave(false, false);
+                sendExtPlayerWatchSave(false, false);
             }
         }
     }
@@ -4105,7 +4219,7 @@
         document.querySelectorAll('#player, #simple-seasons-tabs, .b-simple_seasons__list, #simple-episodes-tabs, .b-simple_episodes__list, #simple-episodes-list, .b-player__restricted').forEach(add);
         const player = document.getElementById('player');
         const pWrap = player && player.parentElement;
-        if (pWrap && pWrap !== document.body && !pWrap.classList.contains('b-content__main') && !pWrap.contains(tapeopRuntime.playerBox)) add(pWrap);
+        if (pWrap && pWrap !== document.body && !pWrap.classList.contains('b-content__main') && !pWrap.contains(extPlayerRuntime.playerBox)) add(pWrap);
         return nodes;
     }
 
@@ -4134,63 +4248,63 @@
         } catch {}
     }
 
-    function pauseTapeopPlayer() {
-        try { tapeopRuntime.iframe?.contentWindow?.postMessage({ type: 'hde-pause' }, 'https://tapeop.dev'); } catch {}
+    function pauseExtPlayer() {
+        try { extPlayerRuntime.iframe?.contentWindow?.postMessage({ type: 'hde-pause' }, 'https://tapeop.dev'); } catch {}
     }
 
-    function syncTapeopFallbackButtonState() {
+    function syncExtPlayerFallbackButtonState() {
         try {
-            tapeopRuntime.iframe?.contentWindow?.postMessage(
-                { type: 'hde-fallback-btn', show: Boolean(settings.tapeopFallbackButton) },
+            extPlayerRuntime.iframe?.contentWindow?.postMessage(
+                { type: 'hde-fallback-btn', show: Boolean(settings.extPlayerFallbackButton) },
                 'https://tapeop.dev'
             );
         } catch {}
     }
 
-    function launchTapeopIframe(iframe, movie) {
-        const movieForTapeop = { ...movie, showFallbackButton: Boolean(settings.tapeopFallbackButton) };
+    function launchExtPlayerIframe(iframe, movie) {
+        const movieForPlayer = { ...movie, showFallbackButton: Boolean(settings.extPlayerFallbackButton) };
         const tabId = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
         const now = Date.now();
-        let store = gmGet(TAPEOP_MOVIE_KEY, {});
+        let store = gmGet(EXT_PLAYER_MOVIE_KEY, {});
         if (!store || typeof store !== 'object') store = {};
         for (const k in store) if (now - (store[k].ts || 0) > 1800000) delete store[k];
-        store[tabId] = store.latest = { movie: movieForTapeop, ts: now };
-        gmSet(TAPEOP_MOVIE_KEY, store);
+        store[tabId] = store.latest = { movie: movieForPlayer, ts: now };
+        gmSet(EXT_PLAYER_MOVIE_KEY, store);
 
         let payload = '';
-        try { payload = encodeURIComponent(utf8ToBase64(JSON.stringify(movieForTapeop))); } catch {}
+        try { payload = encodeURIComponent(utf8ToBase64(JSON.stringify(movieForPlayer))); } catch {}
         runSafeDomUpdate(() => { iframe.src = 'https://tapeop.dev/#hde=' + tabId + (payload ? '&hded=' + payload : ''); });
     }
 
-    function ensureTapeopIframeLoaded() {
-        if (tapeopRuntime.iframeLoaded || !tapeopRuntime.iframe) return;
-        if (!tapeopRuntime.metadataResolved || !tapeopRuntime.movie) { tapeopRuntime.pendingLoad = true; return; }
-        tapeopRuntime.iframeLoaded = true;
-        tapeopRuntime.pendingLoad = false;
-        launchTapeopIframe(tapeopRuntime.iframe, tapeopRuntime.movie);
+    function ensureExtPlayerIframeLoaded() {
+        if (extPlayerRuntime.iframeLoaded || !extPlayerRuntime.iframe) return;
+        if (!extPlayerRuntime.metadataResolved || !extPlayerRuntime.movie) { extPlayerRuntime.pendingLoad = true; return; }
+        extPlayerRuntime.iframeLoaded = true;
+        extPlayerRuntime.pendingLoad = false;
+        launchExtPlayerIframe(extPlayerRuntime.iframe, extPlayerRuntime.movie);
     }
 
-    function updateTapeopIframeHeight() {
-        const { playerBox: box, iframe } = tapeopRuntime;
+    function updateExtPlayerIframeHeight() {
+        const { playerBox: box, iframe } = extPlayerRuntime;
         const w = box && box.clientWidth;
         if (!w || !iframe) return;
         const h = Math.max(460, Math.round(w * 9 / 16) + 40) + 'px';
         if (iframe.style.height !== h) runSafeDomUpdate(() => { iframe.style.height = h; });
     }
 
-    function ensureTapeopItemPosition() {
-        const { translatorsList: list, tapeopItem: item } = tapeopRuntime;
+    function ensureExtPlayerItemPosition() {
+        const { translatorsList: list, extPlayerItem: item } = extPlayerRuntime;
         if (list && item && list.firstElementChild !== item) runSafeDomUpdate(() => list.insertBefore(item, list.firstElementChild));
     }
 
     function syncTranslatorsActiveState() {
-        const { translatorsList: list, tapeopItem: item } = tapeopRuntime;
+        const { translatorsList: list, extPlayerItem: item } = extPlayerRuntime;
         if (!list || !item) return;
         const natives = Array.from(list.querySelectorAll('.b-translator__item')).filter(el => el !== item);
 
-        if (tapeopRuntime.activeTab === 'tapeop' && settings.tapeopEnabled) {
+        if (extPlayerRuntime.activeTab === 'ext' && settings.extPlayerEnabled) {
             const cur = natives.find(el => el.classList.contains('active'));
-            if (cur) tapeopRuntime.lastActiveNativeItem = cur;
+            if (cur) extPlayerRuntime.lastActiveNativeItem = cur;
             if (!item.classList.contains('active') || cur) {
                 runSafeDomUpdate(() => { natives.forEach(el => el.classList.remove('active')); item.classList.add('active'); });
             }
@@ -4199,30 +4313,30 @@
             if (item.classList.contains('active') || !hasNative) {
                 runSafeDomUpdate(() => {
                     item.classList.remove('active');
-                    if (!hasNative) (tapeopRuntime.lastActiveNativeItem || natives[0])?.classList.add('active');
+                    if (!hasNative) (extPlayerRuntime.lastActiveNativeItem || natives[0])?.classList.add('active');
                 });
             }
         }
     }
 
     function switchPlayerTab(tabName, clickedNativeItem = null) {
-        if (!tapeopRuntime.installed || !tapeopRuntime.playerBox) return;
-        if (clickedNativeItem) tapeopRuntime.lastActiveNativeItem = clickedNativeItem;
-        tapeopRuntime.activeTab = tabName;
+        if (!extPlayerRuntime.installed || !extPlayerRuntime.playerBox) return;
+        if (clickedNativeItem) extPlayerRuntime.lastActiveNativeItem = clickedNativeItem;
+        extPlayerRuntime.activeTab = tabName;
         syncTranslatorsActiveState();
 
-        if (tabName === 'tapeop') collapseR4FullPage();
+        if (tabName === 'ext') collapseR4FullPage();
 
         runSafeDomUpdate(() => {
-            if (tabName === 'tapeop') {
+            if (tabName === 'ext') {
                 pauseRezkaNativePlayer();
                 setNativePlayerHidden(true);
-                tapeopRuntime.playerBox.classList.remove('hde-hidden');
-                ensureTapeopIframeLoaded();
-                updateTapeopIframeHeight();
+                extPlayerRuntime.playerBox.classList.remove('hde-hidden');
+                ensureExtPlayerIframeLoaded();
+                updateExtPlayerIframeHeight();
             } else {
-                pauseTapeopPlayer();
-                tapeopRuntime.playerBox.classList.add('hde-hidden');
+                pauseExtPlayer();
+                extPlayerRuntime.playerBox.classList.add('hde-hidden');
                 setNativePlayerHidden(false);
                 window.dispatchEvent(new Event('resize'));
             }
@@ -4239,9 +4353,9 @@
         return block.querySelector('#translators-list');
     }
 
-    function installTapeopUi() {
-        if (!settings.tapeopEnabled || !isWatchPage() || document.readyState === 'loading') return false;
-        if (tapeopRuntime.installed || document.getElementById('hde-player-box')) return true;
+    function installExtPlayerUi() {
+        if (!settings.extPlayerEnabled || !isWatchPage() || document.readyState === 'loading') return false;
+        if (extPlayerRuntime.installed || document.getElementById('hde-player-box')) return true;
         const player = document.getElementById('player');
         const initialMovie = player && getBaseMedia();
         if (!initialMovie) return false;
@@ -4249,13 +4363,13 @@
         runSafeDomUpdate(() => {
             const anchor = (player.parentElement && !player.parentElement.classList.contains('b-content__main')) ? player.parentElement : player;
             const list = getOrCreateTranslatorsList(anchor);
-            tapeopRuntime.lastActiveNativeItem = list.querySelector('.b-translator__item.active') || tapeopRuntime.lastActiveNativeItem;
+            extPlayerRuntime.lastActiveNativeItem = list.querySelector('.b-translator__item.active') || extPlayerRuntime.lastActiveNativeItem;
 
             const item = document.createElement('li');
-            item.id = 'hde-translator-tapeop';
+            item.id = 'hde-translator-ext';
             item.className = 'b-translator__item hde-translator-item';
-            item.title = 'Плеер TapeOp';
-            item.textContent = 'TapeOp';
+            item.title = 'Плеер HDrezka Extended';
+            item.textContent = 'HDrezka Extended';
             list.insertBefore(item, list.firstChild);
 
             const box = document.createElement('div');
@@ -4269,12 +4383,12 @@
             box.appendChild(iframe);
             anchor.parentNode.insertBefore(box, anchor);
 
-            Object.assign(tapeopRuntime, { translatorsList: list, tapeopItem: item, playerBox: box, iframe, movie: initialMovie, installed: true });
+            Object.assign(extPlayerRuntime, { translatorsList: list, extPlayerItem: item, playerBox: box, iframe, movie: initialMovie, installed: true });
 
             item.addEventListener('click', (e) => {
                 e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
-                if (tapeopRuntime.activeTab !== 'tapeop') {
-                    switchPlayerTab('tapeop');
+                if (extPlayerRuntime.activeTab !== 'ext') {
+                    switchPlayerTab('ext');
                 } else if (document.body?.classList.contains('r4-translators-hide-enabled')) {
                     list.closest('.b-translators__block')?.classList.toggle('r4-show-translators');
                 }
@@ -4286,70 +4400,70 @@
             }, true);
 
             if (typeof ResizeObserver === 'function') {
-                tapeopRuntime.resizeObserver = new ResizeObserver(updateTapeopIframeHeight);
-                tapeopRuntime.resizeObserver.observe(box);
+                extPlayerRuntime.resizeObserver = new ResizeObserver(updateExtPlayerIframeHeight);
+                extPlayerRuntime.resizeObserver.observe(box);
             }
         });
 
-        switchPlayerTab(settings.tapeopDefault ? 'tapeop' : 'rezka');
-        Promise.race([getVerifiedMediaPromise(), new Promise(r => setTimeout(() => r(initialMovie), TAPEOP_METADATA_WAIT_MS))]).then(resolved => {
-            if (resolved) tapeopRuntime.movie = resolved;
-            tapeopRuntime.metadataResolved = true;
-            if (tapeopRuntime.activeTab === 'tapeop' || tapeopRuntime.pendingLoad) ensureTapeopIframeLoaded();
+        switchPlayerTab(settings.extPlayerDefault ? 'ext' : 'rezka');
+        Promise.race([getVerifiedMediaPromise(), new Promise(r => setTimeout(() => r(initialMovie), EXT_PLAYER_METADATA_WAIT_MS))]).then(resolved => {
+            if (resolved) extPlayerRuntime.movie = resolved;
+            extPlayerRuntime.metadataResolved = true;
+            if (extPlayerRuntime.activeTab === 'ext' || extPlayerRuntime.pendingLoad) ensureExtPlayerIframeLoaded();
         });
         return true;
     }
 
-    function applyTapeopEnabled(enabled) {
-        settings.tapeopEnabled = Boolean(enabled);
+    function applyExtPlayerEnabled(enabled) {
+        settings.extPlayerEnabled = Boolean(enabled);
         saveSettings(settings);
-        if (!settings.tapeopEnabled) {
-            if (!tapeopRuntime.installed) return;
-            pauseTapeopPlayer();
+        if (!settings.extPlayerEnabled) {
+            if (!extPlayerRuntime.installed) return;
+            pauseExtPlayer();
             runSafeDomUpdate(() => {
-                tapeopRuntime.tapeopItem?.classList.add('hde-hidden');
-                tapeopRuntime.playerBox?.classList.add('hde-hidden');
+                extPlayerRuntime.extPlayerItem?.classList.add('hde-hidden');
+                extPlayerRuntime.playerBox?.classList.add('hde-hidden');
             });
-            tapeopRuntime.activeTab = 'rezka';
+            extPlayerRuntime.activeTab = 'rezka';
             syncTranslatorsActiveState();
             setNativePlayerHidden(false);
             window.dispatchEvent(new Event('resize'));
-        } else if (tapeopRuntime.installed) {
-            runSafeDomUpdate(() => tapeopRuntime.tapeopItem?.classList.remove('hde-hidden'));
-            ensureTapeopItemPosition();
-            switchPlayerTab(settings.tapeopDefault ? 'tapeop' : 'rezka');
+        } else if (extPlayerRuntime.installed) {
+            runSafeDomUpdate(() => extPlayerRuntime.extPlayerItem?.classList.remove('hde-hidden'));
+            ensureExtPlayerItemPosition();
+            switchPlayerTab(settings.extPlayerDefault ? 'ext' : 'rezka');
         } else {
-            installTapeopUi();
+            installExtPlayerUi();
         }
     }
 
-    function applyTapeopDefault(enabled) {
-        settings.tapeopDefault = Boolean(enabled);
+    function applyExtPlayerDefault(enabled) {
+        settings.extPlayerDefault = Boolean(enabled);
         saveSettings(settings);
-        if (settings.tapeopEnabled && tapeopRuntime.installed) switchPlayerTab(settings.tapeopDefault ? 'tapeop' : 'rezka');
+        if (settings.extPlayerEnabled && extPlayerRuntime.installed) switchPlayerTab(settings.extPlayerDefault ? 'ext' : 'rezka');
     }
 
-    function applyTapeopAutoSaveContinue(enabled) {
-        settings.tapeopAutoSaveContinue = Boolean(enabled);
+    function applyExtPlayerAutoSaveContinue(enabled) {
+        settings.extPlayerAutoSaveContinue = Boolean(enabled);
         saveSettings(settings);
     }
 
-    function applyTapeopSyncTranslator(enabled) {
-        settings.tapeopSyncTranslator = Boolean(enabled);
+    function applyExtPlayerSyncTranslator(enabled) {
+        settings.extPlayerSyncTranslator = Boolean(enabled);
         saveSettings(settings);
         if (typeof watchLaterRuntime.refreshTooltip === 'function') {
             watchLaterRuntime.refreshTooltip();
         }
     }
 
-    function applyTapeopFallbackButton(enabled) {
-        settings.tapeopFallbackButton = Boolean(enabled);
+    function applyExtPlayerFallbackButton(enabled) {
+        settings.extPlayerFallbackButton = Boolean(enabled);
         saveSettings(settings);
-        syncTapeopFallbackButtonState();
+        syncExtPlayerFallbackButtonState();
     }
 
-    function applyTapeopAutoFallback(enabled) {
-        settings.tapeopAutoFallback = Boolean(enabled);
+    function applyExtPlayerAutoFallback(enabled) {
+        settings.extPlayerAutoFallback = Boolean(enabled);
         saveSettings(settings);
     }
 
@@ -4357,13 +4471,13 @@
     // 11–12. МЕНЮ «HDrezka Extended» В HDREZKA IMPROVEMENT
     // =========================================================================
     const CUSTOM_FEATURES = [
-        // Плеер TapeOp
-        { id: 'tapeopEnabled', group: 'Плеер TapeOp', label: 'Включить TapeOp', getValue: () => settings.tapeopEnabled, onChange: applyTapeopEnabled },
-        { id: 'tapeopDefault', group: 'Плеер TapeOp', label: 'TapeOp по умолчанию', getValue: () => settings.tapeopDefault, onChange: applyTapeopDefault },
-        { id: 'tapeopAutoSaveContinue', group: 'Плеер TapeOp', label: 'Автосохранение просмотра из TapeOp в «Досмотреть»', getValue: () => settings.tapeopAutoSaveContinue, onChange: applyTapeopAutoSaveContinue },
-        { id: 'tapeopSyncTranslator', group: 'Плеер TapeOp', label: 'Синхронизация озвучки из TapeOp', getValue: () => settings.tapeopSyncTranslator, onChange: applyTapeopSyncTranslator },
-        { id: 'tapeopFallbackButton', group: 'Плеер TapeOp', label: 'Кнопка перехода на Rezka в заглушке TapeOp', getValue: () => settings.tapeopFallbackButton, onChange: applyTapeopFallbackButton },
-        { id: 'tapeopAutoFallback', group: 'Плеер TapeOp', label: 'Автопереход на Rezka, если TapeOp пуст', getValue: () => settings.tapeopAutoFallback, onChange: applyTapeopAutoFallback },
+        // Плеер HDrezka Extended
+        { id: 'extPlayerEnabled', group: 'Плеер HDrezka Extended', label: 'Включить плеер HDrezka Extended', getValue: () => settings.extPlayerEnabled, onChange: applyExtPlayerEnabled },
+        { id: 'extPlayerDefault', group: 'Плеер HDrezka Extended', label: 'Плеер HDrezka Extended по умолчанию', getValue: () => settings.extPlayerDefault, onChange: applyExtPlayerDefault },
+        { id: 'extPlayerAutoSaveContinue', group: 'Плеер HDrezka Extended', label: 'Автосохранение просмотра из HDrezka Extended в «Досмотреть»', getValue: () => settings.extPlayerAutoSaveContinue, onChange: applyExtPlayerAutoSaveContinue },
+        { id: 'extPlayerSyncTranslator', group: 'Плеер HDrezka Extended', label: 'Синхронизация озвучки из HDrezka Extended', getValue: () => settings.extPlayerSyncTranslator, onChange: applyExtPlayerSyncTranslator },
+        { id: 'extPlayerFallbackButton', group: 'Плеер HDrezka Extended', label: 'Кнопка перехода на Rezka в заглушке HDrezka Extended', getValue: () => settings.extPlayerFallbackButton, onChange: applyExtPlayerFallbackButton },
+        { id: 'extPlayerAutoFallback', group: 'Плеер HDrezka Extended', label: 'Автопереход на Rezka, если HDrezka Extended пуст', getValue: () => settings.extPlayerAutoFallback, onChange: applyExtPlayerAutoFallback },
 
         // Рейтинги
         { id: 'rtRatingsEnabled', group: 'Рейтинги', label: 'Рейтинги Rotten Tomatoes', getValue: () => settings.rtRatingsEnabled, onChange: applyRtRatingsEnabled },
@@ -4386,6 +4500,8 @@
             onChange: applyWatchedCatalogMode
         },
         { id: 'watchedFilterOnlyFeatured', group: 'Досмотреть, закладки и каталог', label: 'Фильтр только в Популярных / Новинках / Подборках / Лучшем', getValue: () => settings.watchedFilterOnlyFeatured, onChange: applyWatchedFilterOnlyFeatured },
+        { id: 'hideCountryKazakhstan', group: 'Досмотреть, закладки и каталог', label: 'Скрывать контент: Казахстан', getValue: () => settings.hideCountryKazakhstan, onChange: applyHideCountryKazakhstan },
+        { id: 'hideCountryUzbekistan', group: 'Досмотреть, закладки и каталог', label: 'Скрывать контент: Узбекистан', getValue: () => settings.hideCountryUzbekistan, onChange: applyHideCountryUzbekistan },
         { id: 'continueSortEnabled', group: 'Досмотреть, закладки и каталог', label: 'Сортировка столбцов в «Досмотреть»', getValue: () => settings.continueSortEnabled, onChange: applyContinueSortEnabled },
         { id: 'watchHistoryBtnEnabled', group: 'Досмотреть, закладки и каталог', label: 'Кнопка «История просмотра»', getValue: () => settings.watchHistoryBtnEnabled, onChange: applyWatchHistoryBtnEnabled },
         { id: 'watchHistoryRecording', group: 'Досмотреть, закладки и каталог', label: 'Запись истории просмотра в «Досмотреть»', getValue: () => settings.watchHistoryRecording, onChange: applyWatchHistoryRecording },
@@ -4553,8 +4669,8 @@
     // =========================================================================
     const R4_BLOCKED_HOTKEYS = new Set(['Space', 'KeyF', 'KeyN', 'KeyP', 'ArrowLeft', 'ArrowRight']);
 
-    function guardR4HotkeysWhenTapeopActive(e) {
-        if (!tapeopRuntime.installed || tapeopRuntime.activeTab !== 'tapeop' || !settings.tapeopEnabled) return;
+    function guardR4HotkeysWhenExtPlayerActive(e) {
+        if (!extPlayerRuntime.installed || extPlayerRuntime.activeTab !== 'ext' || !settings.extPlayerEnabled) return;
         if (!R4_BLOCKED_HOTKEYS.has(e.code)) return;
         const active = document.activeElement;
         const target = e.target;
@@ -4563,45 +4679,45 @@
         e.stopPropagation();
     }
 
-    window.addEventListener('keydown', guardR4HotkeysWhenTapeopActive, true);
-    window.addEventListener('keyup', guardR4HotkeysWhenTapeopActive, true);
+    window.addEventListener('keydown', guardR4HotkeysWhenExtPlayerActive, true);
+    window.addEventListener('keyup', guardR4HotkeysWhenExtPlayerActive, true);
 
     window.addEventListener('message', (ev) => {
-        const fromTapeop = Boolean(
-            tapeopRuntime.iframe &&
-            tapeopRuntime.iframe.contentWindow &&
-            ev.source === tapeopRuntime.iframe.contentWindow
+        const fromExtPlayer = Boolean(
+            extPlayerRuntime.iframe &&
+            extPlayerRuntime.iframe.contentWindow &&
+            ev.source === extPlayerRuntime.iframe.contentWindow
         );
         if (ev.data?.type === 'hde-progress') {
-            if (fromTapeop) handleTapeopProgressMessage(ev.data);
+            if (fromExtPlayer) handleExtPlayerProgressMessage(ev.data);
             return;
         }
         if (ev.data?.type === 'hde-switch-rezka') {
-            if (tapeopRuntime.installed && fromTapeop) switchPlayerTab('rezka');
+            if (extPlayerRuntime.installed && fromExtPlayer) switchPlayerTab('rezka');
             return;
         }
         if (ev.data?.type === 'hde-no-players') {
-            if (!fromTapeop) return;
-            if (tapeopRuntime.tapeopItem && tapeopRuntime.movie) {
-                tapeopRuntime.tapeopItem.title = `В базе TapeOp пока нет источников для этого релиза (${tapeopRuntime.movie.year || ''})`;
+            if (!fromExtPlayer) return;
+            if (extPlayerRuntime.extPlayerItem && extPlayerRuntime.movie) {
+                extPlayerRuntime.extPlayerItem.title = `В базе HDrezka Extended пока нет источников для этого релиза (${extPlayerRuntime.movie.year || ''})`;
             }
             if (
-                settings.tapeopAutoFallback &&
-                !tapeopRuntime.autoFallbackDone &&
-                tapeopRuntime.installed &&
-                tapeopRuntime.activeTab === 'tapeop' &&
-                !tapeopRuntime.movie?.isUpcomingTrailer &&
+                settings.extPlayerAutoFallback &&
+                !extPlayerRuntime.autoFallbackDone &&
+                extPlayerRuntime.installed &&
+                extPlayerRuntime.activeTab === 'ext' &&
+                !extPlayerRuntime.movie?.isUpcomingTrailer &&
                 Boolean(document.getElementById('cdnplayer'))
             ) {
-                tapeopRuntime.autoFallbackDone = true;
+                extPlayerRuntime.autoFallbackDone = true;
                 switchPlayerTab('rezka');
             }
             return;
         }
         if (
-            tapeopRuntime.installed &&
-            tapeopRuntime.activeTab === 'tapeop' &&
-            settings.tapeopEnabled &&
+            extPlayerRuntime.installed &&
+            extPlayerRuntime.activeTab === 'ext' &&
+            settings.extPlayerEnabled &&
             (ev.data?.event === 'play' || ev.data?.event === 'resumed' || ev.data?.event === 'started')
         ) {
             pauseRezkaNativePlayer();
@@ -4613,13 +4729,13 @@
         syncHeaderSpacer();
         syncPopularLinksLayout();
         syncNewestSliderLayout();
-        updateTapeopIframeHeight();
+        updateExtPlayerIframeHeight();
     }, { passive: true });
 
     window.addEventListener('pagehide', () => {
         flushImdbCache();
-        if (settings.watchHistoryRecording && tapeopRuntime.progress.playing && tapeopRuntime.saveSync.savedOnce) {
-            sendTapeopWatchSave(true, true);
+        if (settings.watchHistoryRecording && extPlayerRuntime.progress.playing && extPlayerRuntime.saveSync.savedOnce) {
+            sendExtPlayerWatchSave(true, true);
         }
     });
 
@@ -4662,15 +4778,15 @@
         installWatchLaterAction();
         normalizeFavoriteButtonText();
         const indicatorsSynced = syncContinueIndicators();
-        if (!indicatorsSynced) syncWatchedCatalogFilter(false);
+        if (!indicatorsSynced) syncCatalogFilters(false);
         syncCardRatingsStyle();
         syncContinueImdbColumn();
         syncFranchiseRatingsStyle();
-        if (settings.tapeopEnabled && isWatchPage()) {
-            if (!tapeopRuntime.installed) installTapeopUi();
+        if (settings.extPlayerEnabled && isWatchPage()) {
+            if (!extPlayerRuntime.installed) installExtPlayerUi();
             else {
-                ensureTapeopItemPosition();
-                if (tapeopRuntime.activeTab === 'tapeop') { syncTranslatorsActiveState(); setNativePlayerHidden(true); }
+                ensureExtPlayerItemPosition();
+                if (extPlayerRuntime.activeTab === 'ext') { syncTranslatorsActiveState(); setNativePlayerHidden(true); }
             }
         }
     }
@@ -4719,8 +4835,8 @@
             syncHeaderSpacer();
             syncPopularLinksLayout();
             syncNewestSliderLayout();
-            syncWatchedCatalogFilter(true);
-            updateTapeopIframeHeight();
+            syncCatalogFilters(true);
+            updateExtPlayerIframeHeight();
             if (isContinuePage() && settings.continueImdbColumn) syncContinueImdbColumn(true);
             if (settings.restyleCardRatings) syncCardRatingsStyle(true);
             if (settings.restyleFranchiseRatings) syncFranchiseRatingsStyle(true);
@@ -4740,28 +4856,28 @@
     })();
 
     // =========================================================================
-    // 14. СТОРОНА TAPEOP: ПОИСК, ПРОГРЕСС ВОСПРОИЗВЕДЕНИЯ И УМНЫЙ FALLBACK
+    // 14. СТОРОНА ПЛЕЕРА HDREZKA EXTENDED: ПОИСК, ПРОГРЕСС И УМНЫЙ FALLBACK
     // =========================================================================
-    function initTapeopSide() {
+    function initExtPlayerSide() {
         if (window.self === window.top) return;
-        const movie = resolveMovieDataOnTapeop();
+        const movie = resolveMovieDataOnExtPlayer();
         if (!movie) return;
         try {
             window.name = 'hde_cache:' + JSON.stringify(movie);
             if (location.hash && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
         } catch {}
-        cleanTapeopEmbedUi(movie);
-        installTapeopPauseListener();
+        cleanExtPlayerEmbedUi();
+        installExtPlayerPauseListener();
         injectKinoboxSmartSearch(movie);
     }
 
-    function resolveMovieDataOnTapeop() {
+    function resolveMovieDataOnExtPlayer() {
         const hash = String(location.hash || '');
         const dm = hash.match(/(?:[?#&]|^)hded=([^&]+)/i);
         if (dm) {
             try { const p = JSON.parse(base64ToUtf8(decodeURIComponent(dm[1]))); if (p?.title) return p; } catch {}
         }
-        const store = gmGet(TAPEOP_MOVIE_KEY, null);
+        const store = gmGet(EXT_PLAYER_MOVIE_KEY, null);
         const im = hash.match(/(?:[?#&]|^)hde=([a-z0-9_]+)/i);
         if (store && im && store[im[1]]?.movie) return store[im[1]].movie;
         try {
@@ -4774,7 +4890,7 @@
         return null;
     }
 
-    function installTapeopPauseListener() {
+    function installExtPlayerPauseListener() {
         window.addEventListener('message', (ev) => {
             if (ev.source !== window.parent || ev.data?.type !== 'hde-pause') return;
             document.querySelectorAll('video').forEach(v => v.pause());
@@ -4789,7 +4905,7 @@
 
     function injectKinoboxSmartSearch(movie) {
         const movieLit = JSON.stringify(JSON.stringify(movie));
-        const verLit = JSON.stringify(TAPEOP_PROTOCOL_VERSION);
+        const verLit = JSON.stringify(EXT_PLAYER_PROTOCOL_VERSION);
         const code = `(function(){
             var D=JSON.parse(${movieLit}),V=${verLit},origFetch=window.fetch.bind(window);
             var P={playing:false,season:0,episode:0,time:0,duration:0,translation:""};
@@ -5008,13 +5124,12 @@
             }
             function showEmpty(){
                 try{window.parent.postMessage({type:"hde-no-players"},"*");}catch(e){}
-                var bt=document.getElementById("hde-bottom-title");if(bt)bt.style.setProperty("display","none","important");
                 if(document.getElementById("hde-empty-notice"))return;
                 var btnLabel=D.isUpcomingTrailer?"Открыть плеер Rezka (трейлер)":"Смотреть в плеере Rezka";
                 var btnDisp=D.showFallbackButton===false?"none":"inline-block";
                 var box=document.createElement("div");box.id="hde-empty-notice";
                 box.style.cssText="position:fixed;inset:0;z-index:999999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0d1317;color:#cfd8dc;font-family:Arial,sans-serif;text-align:center;padding:24px;box-sizing:border-box;";
-                box.innerHTML='<div style="font-size:16px;font-weight:bold;color:#fff;margin-bottom:8px;">Источники для «'+esc(D.title||D.cleanTitle)+'» в базе TapeOp пока отсутствуют</div><div style="font-size:13px;color:#8fa1ab;max-width:480px;line-height:1.45;margin-bottom:18px;">Релиз ещё не появился у балансеров под своим ID ('+esc(D.imdb||D.kinopoisk||D.year||"новый релиз")+'). Одноимённые старые фильмы других лет заблокированы защитой от подмены.</div><button id="hde-fallback-rezka-btn" type="button" style="display:'+btnDisp+';background:#0097a7;color:#fff;border:0;border-radius:4px;padding:10px 20px;font-size:13px;font-weight:bold;cursor:pointer;transition:background .15s ease;">'+esc(btnLabel)+'</button>';
+                box.innerHTML='<div style="font-size:16px;font-weight:bold;color:#fff;margin-bottom:8px;">Источники для «'+esc(D.title||D.cleanTitle)+'» в базе HDrezka Extended пока отсутствуют</div><div style="font-size:13px;color:#8fa1ab;max-width:480px;line-height:1.45;margin-bottom:18px;">Релиз ещё не появился у балансеров под своим ID ('+esc(D.imdb||D.kinopoisk||D.year||"новый релиз")+'). Одноимённые старые фильмы других лет заблокированы защитой от подмены.</div><button id="hde-fallback-rezka-btn" type="button" style="display:'+btnDisp+';background:#0097a7;color:#fff;border:0;border-radius:4px;padding:10px 20px;font-size:13px;font-weight:bold;cursor:pointer;transition:background .15s ease;">'+esc(btnLabel)+'</button>';
                 var btn=box.querySelector("#hde-fallback-rezka-btn");
                 if(btn){
                     btn.addEventListener("mouseenter",function(){btn.style.background="#00acc1";});
@@ -5057,53 +5172,26 @@
         injectPageScript(code);
     }
 
-    function cleanTapeopEmbedUi(movie) {
+    function cleanExtPlayerEmbedUi() {
         const st = document.createElement('style');
         st.textContent = `
             html,body{margin:0!important;padding:0!important;width:100%!important;height:100vh!important;max-height:100vh!important;background:#000!important;overflow:hidden!important;display:flex!important;flex-direction:column!important;box-sizing:border-box!important;}
-            #hde-bottom-title{position:fixed!important;left:0!important;bottom:0!important;height:36px!important;padding:0 12px!important;display:flex!important;align-items:center!important;gap:5px!important;pointer-events:none!important;z-index:2147483647!important;box-sizing:border-box!important;overflow:hidden!important;white-space:nowrap!important;font:12.5px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif!important;user-select:none!important;}
-            #hde-bottom-title .hde-bt-name{color:#fff!important;font-weight:700!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
-            #hde-bottom-title .hde-bt-year{color:rgba(255,255,255,.45)!important;font-weight:400!important;flex-shrink:0!important;}
             body:not(.hde-ready) > *:not(#hde-empty-notice){opacity:0!important;}
         `;
         (document.head || document.documentElement).appendChild(st);
 
-        const titleText = String(movie?.cleanTitle || (movie?.title || '').replace(/\s*\(\d{4}\)\s*$/, '')).trim();
-        const yearText = String(movie?.year || '').trim();
         let embedObs = null, isFitting = false, fitScheduled = false;
-
-        function ensureBadge() {
-            if (!document.body || !titleText || document.getElementById('hde-empty-notice')) return null;
-            let b = document.getElementById('hde-bottom-title');
-            if (!b) {
-                b = document.createElement('div');
-                b.id = 'hde-bottom-title';
-                const n = document.createElement('span');
-                n.className = 'hde-bt-name';
-                n.textContent = titleText;
-                b.appendChild(n);
-                if (yearText) {
-                    const y = document.createElement('span');
-                    y.className = 'hde-bt-year';
-                    y.textContent = `(${yearText})`;
-                    b.appendChild(y);
-                }
-                document.body.appendChild(b);
-            }
-            return b;
-        }
 
         function fitPlayer() {
             if (!document.body || isFitting) return;
             isFitting = true;
             try {
-                const badge = ensureBadge();
                 const frames = document.querySelectorAll('iframe');
                 const pFrame = Array.from(frames).find(f => { const r = f.getBoundingClientRect(); return r.width > 200 && r.height > 150; }) || frames[0];
                 if (!pFrame) return;
 
                 for (const node of document.body.querySelectorAll('header, nav, div, section')) {
-                    if (node === badge || badge?.contains(node) || node.id === 'hde-empty-notice' || node.closest?.('#hde-empty-notice') || node.dataset.hdeTopbarHidden === '1' || node.contains(pFrame) || pFrame.contains(node) || node.querySelector('iframe, video')) continue;
+                    if (node.id === 'hde-empty-notice' || node.closest?.('#hde-empty-notice') || node.dataset.hdeTopbarHidden === '1' || node.contains(pFrame) || pFrame.contains(node) || node.querySelector('iframe, video')) continue;
                     const r = node.getBoundingClientRect();
                     if (r.height >= 16 && r.height <= 65 && r.top >= -5 && r.top <= 25 && r.width > 120) {
                         let topBar = node;
@@ -5125,7 +5213,7 @@
                         setStyleIfChanged(anc, 'max-height', '100vh', 'important');
                     }
                     for (const ch of anc.children) {
-                        if (ch !== badge && ch.id !== 'hde-empty-notice' && !ch.contains(pFrame) && ch !== pFrame && ch.dataset.hdeTopbarHidden !== '1') {
+                        if (ch.id !== 'hde-empty-notice' && !ch.contains(pFrame) && ch !== pFrame && ch.dataset.hdeTopbarHidden !== '1') {
                             setStyleIfChanged(ch, 'flex-shrink', '0', 'important');
                         }
                     }
@@ -5133,35 +5221,6 @@
 
                 for (const [k, v] of [['flex', '1 1 0%'], ['min-height', '0'], ['width', '100%'], ['height', '100%'], ['border', 'none']]) setStyleIfChanged(pFrame, k, v, 'important');
                 document.body.classList.add('hde-ready');
-                if (!badge) return;
-
-                const pBox = pFrame.getBoundingClientRect();
-                let minLeft = window.innerWidth - 16, topSum = 0, hSum = 0, cnt = 0;
-                for (const c of document.body.querySelectorAll('button, a, li, div, span')) {
-                    if (c === badge || badge.contains(c) || c.id === 'hde-empty-notice' || c.closest?.('#hde-empty-notice') || c.children.length > 1) continue;
-                    const txt = (c.textContent || '').trim();
-                    if (!txt || txt.length > 22) continue;
-                    const cr = c.getBoundingClientRect();
-                    if (cr.top >= Math.max(pBox.bottom - 10, window.innerHeight - 65) && cr.height >= 14 && cr.height <= 48 && cr.width >= 24 && cr.width <= 140) {
-                        if (cr.left > 100 && cr.left < minLeft) minLeft = cr.left;
-                        topSum += cr.top; hSum += cr.height; cnt++;
-                    }
-                }
-                const bottomH = Math.round(window.innerHeight - pBox.bottom);
-                if (cnt > 0) {
-                    setStyleIfChanged(badge, 'top', Math.round(topSum / cnt) + 'px', 'important');
-                    setStyleIfChanged(badge, 'bottom', 'auto', 'important');
-                    setStyleIfChanged(badge, 'height', Math.round(hSum / cnt) + 'px', 'important');
-                } else if (bottomH >= 20 && bottomH <= 65) {
-                    setStyleIfChanged(badge, 'top', Math.round(pBox.bottom) + 'px', 'important');
-                    setStyleIfChanged(badge, 'bottom', 'auto', 'important');
-                    setStyleIfChanged(badge, 'height', bottomH + 'px', 'important');
-                } else {
-                    setStyleIfChanged(badge, 'top', 'auto', 'important');
-                    setStyleIfChanged(badge, 'bottom', '0px', 'important');
-                    setStyleIfChanged(badge, 'height', '36px', 'important');
-                }
-                setStyleIfChanged(badge, 'max-width', Math.max(150, Math.floor(minLeft - 14)) + 'px', 'important');
             } finally {
                 if (embedObs) embedObs.takeRecords();
                 isFitting = false;
@@ -5175,7 +5234,6 @@
         };
 
         const init = () => {
-            ensureBadge();
             fitPlayer();
             embedObs = new MutationObserver(scheduleFit);
             embedObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
