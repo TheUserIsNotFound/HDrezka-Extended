@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         HDrezka Extended
 // @namespace    https://github.com/TheUserIsNotFound/HDrezka-Extended
-// @version      5.1.0
+// @version      5.1.1
 // @description  HDrezka Extended — дополнение для HDrezka Improvement: встроенный плеер HDrezka Extended, фильтр стран (Казахстан, Узбекистан) и просмотренного, рейтинги IMDb и Rotten Tomatoes, улучшенный /continue/ и гибкая настройка интерфейса
 // @author       TheUserIsNotFound
+// @icon         https://static.hdrezka.ac/templates/hdrezka/images/favicon.ico
 // @homepageURL  https://github.com/TheUserIsNotFound/HDrezka-Extended
 // @supportURL   https://github.com/TheUserIsNotFound/HDrezka-Extended/issues
 // @updateURL    https://github.com/TheUserIsNotFound/HDrezka-Extended/releases/latest/download/HDrezka-Extended.user.js
@@ -754,6 +755,9 @@
             align-items: center !important;
             gap: 5px !important;
             vertical-align: middle !important;
+        }
+        html.hde-continue-posters :is(body, body.r4-style, body.b-theme__template__night, body.r4-style.b-theme__template__night) .b-content__inline_item:is(.hde-status-watched, .hde-status-watching) .b-content__inline_item-cover .cat :not(.icon, .icon *) {
+            color: inherit !important;
         }
 
         html.hde-continue-posters .hde-cat-status-icon {
